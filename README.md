@@ -129,6 +129,21 @@ Het warmtebeeld gebruikt een vaste kleurenschaal op absolute temperatuur
 met een legenda onder het beeld. Geen percentiel-autogain meer: daarmee
 klipte elke hete pixel op rood en leken 80 °C en 130 °C hetzelfde.
 
+Bij een hotspot toont het dashboard naast de GPS-locatie de grondafstand,
+de verticale dronehoogte en de rechte 3D-afstand van drone naar hotspot.
+De extra "vlam (schatting)" is bewust alleen een grove bandbreedte: de
+MLX90640 is bedoeld voor objecttemperaturen tot ongeveer 300 °C en een
+kleine vlam kan één pixel met achtergrond mengen. Een waarde zoals 30 °C
+op 10 m wordt daarom niet als vuurtemperatuur gepresenteerd, maar als een
+indicatieve band van ongeveer 1000-1400 °C. Dit is geen radiometrische
+meting; emissiviteit, rook, hoek, transmissie en pixelmenging kunnen de
+schatting sterk beïnvloeden.
+
+Met **reset hoogte** in het telemetriepaneel wordt de laatst bekende GPS-
+hoogte als grondreferentie opgeslagen. De AGL springt dan naar 0,0 m zodat
+de volgende start vanaf het huidige maaiveld wordt berekend. Zonder geldige
+GPS-hoogte wordt de reset geweigerd.
+
 ### Vluchtbestanden
 
 Elke vlucht wordt lokaal gelogd als `logs/flight-YYYYMMDD-HHMMSS.jsonl`

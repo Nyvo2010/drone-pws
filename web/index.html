@@ -398,6 +398,9 @@
   }
 
   .tele-body { padding: 10px 12px; gap: 6px; overflow-y: auto; }
+  .tele-actions { display: flex; justify-content: flex-end; }
+  .btn-reset { color: var(--warning); border-color: rgba(255, 159, 10, .35); }
+  .btn-reset:hover { background: rgba(255, 159, 10, .08); }
 
   .agl-hero {
     display: flex;
@@ -787,6 +790,10 @@
             <span class="chip" id="sys-mode">—</span>
             <span class="chip" id="sys-bat" hidden></span>
             <span class="chip" id="sys-auto" hidden></span>
+          </div>
+          <div class="tele-actions">
+            <button class="btn btn-reset" id="reset-altitude" type="button"
+                    title="Gebruik de huidige GPS-hoogte als grondniveau">[reset hoogte]</button>
           </div>
         </div>
       </section>
@@ -1381,6 +1388,20 @@
 
   $("start-flight").addEventListener("click", startFlight);
   $("stop-flight").addEventListener("click", stopFlight);
+  $("reset-altitude").addEventListener("click", async () => {
+    const knop = $("reset-altitude");
+    if (!window.confirm("Huidige GPS-hoogte als 0.0 m grondniveau instellen?")) return;
+    knop.disabled = true;
+    try {
+      const response = await fetch("/api/reset-altitude", { method: "POST" });
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      await tick();
+    } catch (err) {
+      window.alert("Hoogte resetten mislukte: zorg voor een geldige GPS-hoogte.");
+    } finally {
+      knop.disabled = false;
+    }
+  });
   $("flight-name").addEventListener("keydown", (ev) => {
     if (ev.key === "Enter") startFlight();
   });
@@ -1523,7 +1544,7 @@
       head.appendChild(main);
 
       head.appendChild(el("span", "fdist",
-        f.afstand_m != null ? fmt(f.afstand_m, 1, " m") : "—"));
+        f.afstand_drone_m != null ? fmt(f.afstand_drone_m, 1, " m") : "—"));
 
       head.addEventListener("click", () => {
         expandedKey = open ? null : fk;
@@ -1543,7 +1564,13 @@
           ["stijging", fmt(f.delta_t, 1, " °C")],
           ["score", fmt(f.score, 2)],
           ["pixels", f.area + " px"],
-          ["afstand", f.afstand_m != null ? fmt(f.afstand_m, 1, " m") : "—"],
+          ["afstand over grond", f.afstand_m != null ? fmt(f.afstand_m, 1, " m") : "—"],
+          ["hoogte drone → hotspot", f.hoogte_m != null ? fmt(f.hoogte_m, 1, " m") : "—"],
+          ["afstand drone → hotspot", f.afstand_drone_m != null ? fmt(f.afstand_drone_m, 1, " m") : "—"],
+          ["vlam (schatting)", f.bron_temperatuur_schatting
+            ? f.bron_temperatuur_schatting.laag_c + "–"
+              + f.bron_temperatuur_schatting.hoog_c + " °C"
+            : "—"],
           ["latitude", f.hotspot_lat != null ? Number(f.hotspot_lat).toFixed(6) : "—"],
           ["longitude", f.hotspot_lon != null ? Number(f.hotspot_lon).toFixed(6) : "—"],
         ];

@@ -11,6 +11,7 @@ Routes:
 - POST /api/ingest        naad voor de ESP32/FC-forwarder
 - POST /api/start-flight  start een gelogde vlucht (body: {"name": "..."})
 - POST /api/stop-flight   sluit de vlucht af en bewaart het logbestand
+- POST /api/reset-altitude zet de actuele GPS-hoogte als 0.0 m grondreferentie
 - POST /api/new-flight    oude naam voor start-flight (API-compatibel)
 - GET  /api/flights       lijst met lokale vluchtbestanden (JSONL)
 - GET  /api/flights/<f>   download één vluchtbestand
@@ -253,6 +254,23 @@ class App:
                                else "vlucht gestopt")
             self._stale = False
             return vlucht
+
+    def reset_altitude(self):
+        """Gebruik de laatst bekende GPS-hoogte als nieuwe 0.0 m AGL."""
+        with self._lock:
+            if self.state.alt_msl is None:
+                raise ValueError("geen GPS-hoogte beschikbaar")
+            try:
+                hoogte = float(self.state.alt_msl)
+            except (TypeError, ValueError):
+                raise ValueError("ongeldige GPS-hoogte")
+            if not (hoogte == hoogte and abs(hoogte) != float("inf")):
+                raise ValueError("ongeldige GPS-hoogte")
+            self._launch_alt = hoogte
+            self._height.reset(hoogte)
+            self.state.agl_m = 0.0
+            self.state.add_log("hoogte gereset: grond = %.1f m MSL" % hoogte)
+            return hoogte
 
     def close(self):
         """Sta de watchdog en de recorder netjes stil (server stopt)."""
@@ -686,6 +704,14 @@ def make_handler(app):
                 vlucht = app.stop_flight()
                 self._send_json({"ok": True, "flight": vlucht,
                                  "flight_active": False})
+            elif self.path == "/api/reset-altitude":
+                try:
+                    hoogte = app.reset_altitude()
+                except ValueError as fout:
+                    self.send_error(409, str(fout))
+                    return
+                self._send_json({"ok": True, "ground_alt_msl": hoogte,
+                                 "agl_m": 0.0})
             else:
                 self.send_error(404, "POST-pad niet gevonden")
 

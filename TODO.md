@@ -64,6 +64,8 @@
       linkkwaliteit (`ok_pct`) zichtbaar in de telemetrie
 - [x] Dashboard toont link + GPS ook zonder warmtebeeld (`note_link`), zonder
       een frame te verzinnen
+- [x] Desktopknop voor hoogte-reset naar 0,0 m + hotspothoogte, 3D-afstand
+      en expliciete grove vlamtemperatuur-bandbreedte naast GPS-locatie
 - [x] Zelftest meet elk signaal apart: latentie (mediaan/p95/max), warmtebeeld,
       GPS-bytes per seconde, stream-fps/kB/s en RSSI
 - [ ] Bord herstart herhaaldelijk (uptime springt terug naar 0, AP verdwijnt,

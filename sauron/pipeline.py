@@ -95,6 +95,23 @@ def _locatie_pixel(brand):
     return x, y
 
 
+def _schat_bron_temperatuur(apparent_c, afstand_drone_m, ambient_c):
+    """Geef een grove vlamtemperatuur-bandbreedte, nooit een meting.
+
+    Een MLX90640 meet radiantie in een gemengde pixel en is gespecificeerd
+    voor objecttemperaturen tot 300 C. Daarom is een hete bron achter een
+    koudere pixel niet radiometrisch terug te rekenen; dit is alleen een
+    veldschatting voor triage, gebaseerd op een emissieve vlam en extra
+    achtergrondmenging op afstand.
+    """
+    afstand = max(0.0, float(afstand_drone_m or 0.0))
+    basis = max(float(apparent_c), float(ambient_c)) + 900.0
+    correctie = min(300.0, afstand * 10.0)
+    laag = round(basis + correctie)
+    hoog = round(laag + 400.0)
+    return {"laag_c": laag, "hoog_c": hoog, "methode": "grove vlam-bandbreedte"}
+
+
 def detect_event(frame, drone_lat, drone_lon, heading_deg,
                  gps_alt_now, gps_alt_launch, gps_fix=None,
                  position_age_s=None, agl_m=None, cfg=DEFAULT):
@@ -146,6 +163,9 @@ def detect_event(frame, drone_lat, drone_lon, heading_deg,
         brand.update(geo.locate_hotspot(
             drone_lat, drone_lon, heading, agl, x, y, cfg,
         ))
+        brand["bron_temperatuur_schatting"] = _schat_bron_temperatuur(
+            brand["max_temp"], brand["afstand_drone_m"], ambient,
+        )
 
     return {
         "ambient": round(ambient, 1),

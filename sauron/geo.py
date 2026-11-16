@@ -215,6 +215,8 @@ def locate_hotspot(drone_lat, drone_lon, heading_deg, agl, x, y, cfg=DEFAULT):
         "oost_m": round(oost_m, 2),
         "noord_m": round(noord_m, 2),
         "afstand_m": round(math.hypot(oost_m, noord_m), 2),
+        "hoogte_m": round(float(agl), 2),
+        "afstand_drone_m": round(math.hypot(oost_m, noord_m, agl), 2),
         "hotspot_lat": lat,
         "hotspot_lon": lon,
     }

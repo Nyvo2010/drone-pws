@@ -1086,6 +1086,22 @@ def test_vlam_op_hoogte_krijgt_coordinaten():
     brand = r["fires"][0]
     assert brand["hotspot_lat"] is not None
     assert brand["local_delta"] >= 45.0
+    assert brand["hoogte_m"] == 15.0
+    assert brand["afstand_drone_m"] >= brand["hoogte_m"]
+    schatting = brand["bron_temperatuur_schatting"]
+    assert schatting["laag_c"] < schatting["hoog_c"]
+
+
+def test_reset_altitude_legt_huidige_gps_als_nul():
+    app = server.App()
+    try:
+        app.note_link(drone={"alt_msl": 42.5})
+        assert app.reset_altitude() == 42.5
+        assert app._launch_alt == 42.5
+        assert app._height.ground == 42.5
+        assert app.snapshot()["drone"]["agl_m"] == 0.0
+    finally:
+        app.close()
 
 
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

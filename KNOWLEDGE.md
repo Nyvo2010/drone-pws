@@ -522,6 +522,14 @@ Dus:
   bereiken. `--host 127.0.0.1` houdt hem lokaal.
 - Versheid is expliciet: State.last_update (epoch) + parallelle log_times; de
   UI toont live/stale in plaats van oude waarden als actueel te presenteren.
+- De hotspotlocatie bevat `afstand_m` (horizontale grondafstand), `hoogte_m`
+  (verticale AGL) en `afstand_drone_m` (3D-afstand); de UI toont alle drie.
+  `bron_temperatuur_schatting` is alleen een grove 1000-1400 °C-achtige
+  vlam-bandbreedte, omdat de MLX90640 geen bron boven zijn objectbereik
+  radiometrisch kan terugrekenen.
+- `POST /api/reset-altitude` gebruikt de actuele GPS-hoogte als nieuwe
+  grondreferentie en zet AGL op 0.0 m; zonder geldige GPS-hoogte antwoordt
+  de server met conflictstatus 409.
 - AGL <= 0: brand wel melden, geen coördinaten verzinnen, waarschuwing tonen.
   Nooit een 400/500 door een ontbrekende locatie.
 - Framevalidatie: alleen eindige floats. NaN/inf/tekst geeft HTTP 400  in plaats van stil "geen brand".
