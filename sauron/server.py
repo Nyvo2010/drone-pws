@@ -28,6 +28,7 @@ lokaal houden, start dan met --host 127.0.0.1.
 import errno
 import json
 import logging
+import math
 import socket
 import threading
 import time
@@ -35,10 +36,28 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
 
-from . import autonomy, geo, gps_nmea, pipeline, thermal
+from . import autonomy, discover, esp32, geo, gps_nmea, pipeline, thermal
 from .config import DEFAULT
+from .persistence import HeatMemory
 from .state import State
-from .tracking import FireTracker
+from .tracking import FireTracker, _distance_m
+
+
+def _reference_fire(value):
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise ValueError("gebruik breedtegraad, lengtegraad")
+    if not value.strip():
+        return None
+    try:
+        lat, lon = (float(part.strip()) for part in value.split(","))
+    except ValueError:
+        raise ValueError("gebruik breedtegraad, lengtegraad")
+    if not (math.isfinite(lat) and math.isfinite(lon) and
+            -90 <= lat <= 90 and -180 <= lon <= 180):
+        raise ValueError("coördinaten buiten bereik")
+    return {"lat": lat, "lon": lon}
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 with open(WEB_DIR / "index.html", "rb") as _f:
@@ -119,12 +138,16 @@ def _event_text(event):
 class App:
     """Houder van State + de enige schrijver. Thread-safe via lock."""
 
-    def __init__(self, cfg=DEFAULT, recorder=None):
+    def __init__(self, cfg=DEFAULT, recorder=None, allow_post_ingest=True):
         self.cfg = cfg
         self.state = State()
         self._lock = threading.RLock()
         self.tracker = FireTracker(cfg)
+        # Aanhoudende warmte per cel: de enige staat in laag 1. Hiermee
+        # overleeft een bron die op afstand onder de vaste drempel zakt.
+        self.heat = HeatMemory(cfg)
         self.recorder = recorder
+        self.allow_post_ingest = allow_post_ingest
         self._stale = False
         self._closed = False
         # Lanceerhoogte onthouden: de ESP32 hoeft hem niet bij elk frame
@@ -170,6 +193,7 @@ class App:
     def _reset_data(self):
         """Leeg alle live-data (tracker + state), zonder een vlucht te openen."""
         self.tracker.reset()
+        self.heat.reset()
         self.state.reset()
         self._frame_seq = 0
         self._herhalingen = 0
@@ -180,11 +204,12 @@ class App:
         self._mislukt = 0
         self._laatste_melding = 0.0
 
-    def _begin_flight(self, name=None):
+    def _begin_flight(self, name=None, reference_fire=None):
         """Reset state + tracker en open (indien aanwezig) een nieuw bestand."""
         self._reset_data()
         if self.recorder is not None:
-            self.state.flight = self.recorder.start(name)
+            self.state.flight = self.recorder.start(name, reference_fire)
+        self._reference_fire = reference_fire
         self.state.flight_active = True
         naam = (self.state.flight or {}).get("name")
         self.state.add_log("vlucht gestart: " + naam if naam
@@ -231,10 +256,22 @@ class App:
             "link leeft (WiFi + GPS), maar de warmtecamera levert geen frames",
         )
 
-    def start_flight(self, name=None):
+    def start_flight(self, name=None, reference_fire=None):
         """Start een gelogde vlucht met naam en reset alle live-data."""
+        reference_fire = _reference_fire(reference_fire)
         with self._lock:
-            self._begin_flight(name)
+            st = self.state
+            vers = (st.last_update is not None
+                    and time.time() - st.last_update <= self.cfg.max_position_age_s
+                    and (st.gps_age_s is None or st.gps_age_s <= self.cfg.max_position_age_s)
+                    and _fix_nummer(st.fc_fix) >= 2)
+            start_alt = st.alt_msl if vers else None
+            self._begin_flight(name, reference_fire)
+            if self._launch_alt_vast is None and start_alt is not None:
+                self._height.set_ground(start_alt)
+                self._launch_alt = self._height.ground
+                if self._launch_alt is not None:
+                    self.state.add_log("lanceerhoogte bij start: %.1f m MSL" % self._launch_alt)
             self._stale = False
             return self.state.flight
 
@@ -337,6 +374,10 @@ class App:
         Wat echt ontbreekt (het frame) blijft een duidelijke fout die in
         het logboek zichtbaar wordt.
         """
+        with self._lock:
+            return self._ingest_body_locked(body, link, meta)
+
+    def _ingest_body_locked(self, body, link=None, meta=None):
         if not isinstance(body, dict):
             raise ValueError("body moet een JSON-object zijn")
 
@@ -375,7 +416,8 @@ class App:
                     drone[sleutel] = waarde
 
         launch = _first(body, "gps_alt_launch", "alt_launch", "launch_alt_msl")
-        if launch is not None:
+        if launch is not None and self._launch_alt is None:
+            self._height.reset(launch)
             self._launch_alt = launch
 
         if self._launch_alt is None:
@@ -384,7 +426,9 @@ class App:
             # is dan het lanceerpunt: AGL en coördinaten werken meteen.
             # Met --launch-alt (of een herstart op de grond) is het exact.
             hoogte = drone["alt_msl"]
-            if hoogte is not None and _fix_nummer(drone["fix"]) >= 2:
+            leeftijd = drone.get("age_s")
+            if (hoogte is not None and _fix_nummer(drone["fix"]) >= 2
+                    and (leeftijd is None or float(leeftijd) <= self.cfg.max_position_age_s)):
                 try:
                     hoogte = float(hoogte)
                 except (TypeError, ValueError):
@@ -426,22 +470,48 @@ class App:
         'drone' = {"lat","lon","alt_msl","heading_deg", optioneel
                     "fix","sats","hdop"} (FC/NMEA-kant, via ESP32-gateway).
         """
+        with self._lock:
+            return self._ingest_locked(frame, drone, gps_alt_launch, link, meta)
+
+    def _ingest_locked(self, frame, drone, gps_alt_launch, link=None, meta=None):
         now = time.time()
         # Dode pixels en I2C-uitschieters wegfilteren vóór detectie én vóór
         # het canvas: anders schaalt de kleurenkaart op 1200 C en lijkt de
         # rest van het veld ijs. sanitize_frame valideert ook (400 bij
         # NaN/tekst/verkeerde lengte).
-        frame = thermal.sanitize_frame(frame, self.cfg)
+        raw_frame = thermal.validated_values(frame)
+        frame = thermal.sanitize_frame(raw_frame, self.cfg)
         positie_leeftijd = drone.get("age_s")
         # Hoogte boven de grond uit een ruizige GPS-hoogte (mediaan +
         # laagste gezien = grond). De ruwe MSL-waarden gaan mee voor het
         # vluchtbestand, maar de geometrie rekent met deze AGL.
-        agl = self._height.update(drone["alt_msl"])
+        geldig = (_fix_nummer(drone.get("fix")) >= 2
+                  and (positie_leeftijd is None or
+                       float(positie_leeftijd) <= self.cfg.max_position_age_s))
+        if gps_alt_launch is not None:
+            self._height.set_ground(gps_alt_launch)
+        agl = self._height.update(drone["alt_msl"]) if geldig else None
+        # Eerst het aanhoudendheidsgeheugen bijwerken: welke cellen zijn al
+        # een paar frames warm? Dat gaat als invoer mee de detectie in,
+        # zodat een bron die onder de vaste drempel zakt toch opvalt.
+        persist = self.heat.observe(frame, self.cfg)
+        # Waar stond een al gemeten brand? Rond die plek kijkt de detectie
+        # of de cel nog boven de grond uitkomt, ook als hij onder de
+        # drempels is gezakt. Alleen tracks die nog actief zijn: een oude,
+        # al uitgevallen track mag geen nieuwe melding opwekken (dat gaf in
+        # de labvluchten losse tracks verspreid over het beeld).
+        with self._lock:
+            bekend = [
+                (t["x"], t["y"])
+                for t in self.tracker.snapshot(now)
+                if t.get("active") and t.get("x") is not None
+                and t.get("y") is not None
+            ]
         resultaat = pipeline.detect_event(
-            frame, drone["lat"], drone["lon"], drone["heading_deg"],
-            drone["alt_msl"], gps_alt_launch,
+            raw_frame, drone["lat"], drone["lon"], drone["heading_deg"],
+            drone["alt_msl"] if geldig else None, gps_alt_launch if geldig else None,
             gps_fix=drone.get("fix"), position_age_s=positie_leeftijd,
-            agl_m=agl, cfg=self.cfg,
+            agl_m=agl, cfg=self.cfg, persist=persist, known=bekend,
         )
 
         with self._lock:
@@ -570,10 +640,23 @@ class App:
                     "hotspots": resultaat["hotspots"],
                     "fires": tracked,
                 }
+                reference = getattr(self, "_reference_fire", None)
+                if reference is not None and not herhaling:
+                    detections = []
+                    for detection in resultaat["fires"]:
+                        item = dict(detection)
+                        lat, lon = item.get("hotspot_lat"), item.get("hotspot_lon")
+                        if (isinstance(lat, (int, float)) and isinstance(lon, (int, float))
+                                and math.isfinite(lat) and math.isfinite(lon)
+                                and -90 <= lat <= 90 and -180 <= lon <= 180):
+                            item["location_error_m"] = round(_distance_m(
+                                reference["lat"], reference["lon"], lat, lon), 2)
+                        detections.append(item)
+                    regel["detections"] = detections
                 if getattr(self.recorder, "capture_frames", False):
                     # Ruw frame bewaren: hiermee kun je na de vlucht
                     # drempels hertunen zonder opnieuw te vliegen.
-                    regel["cells"] = [round(v, 1) for v in frame]
+                    regel["cells"] = raw_frame
                 self.recorder.record(regel, t=now)
 
         return {**resultaat, "fires": tracked, "n_fires": active,
@@ -671,11 +754,21 @@ def make_handler(app):
 
         def do_POST(self):
             if self.path == "/api/ingest":
+                if not app.allow_post_ingest:
+                    self.send_error(409, "POST ingest uit: dashboard pollt de ESP32")
+                    return
                 try:
                     lengte = int(self.headers.get("Content-Length", 0))
                     if lengte <= 0:
                         raise ValueError("lege body")
                     body = json.loads(self.rfile.read(lengte).decode("utf-8"))
+                    if isinstance(body, dict) and app.cfg.mirror_frame_x:
+                        naam = next((k for k in ("frame", "temps", "cells")
+                                     if body.get(k) is not None), None)
+                        if naam is not None:
+                            frame = _flatten(body[naam])
+                            if len(frame) == app.cfg.width * app.cfg.height:
+                                body[naam] = esp32.spiegel_frame_x(frame, app.cfg.width, app.cfg.height)
                     resultaat = app.ingest_body(body)
                 except (ValueError, KeyError, TypeError, IndexError) as fout:
                     # Ook in het dashboard zetten: anders is een verkeerd
@@ -690,10 +783,10 @@ def make_handler(app):
                                  "fires": resultaat["fires"]})
             elif self.path in ("/api/start-flight", "/api/new-flight"):
                 try:
-                    naam = self._json_body().get("name")
-                    vlucht = app.start_flight(naam)
+                    body = self._json_body()
+                    vlucht = app.start_flight(body.get("name"), body.get("reference_fire"))
                 except (ValueError, TypeError) as fout:
-                    self.send_error(400, "ongeldige vluchtnaam: %s" % fout)
+                    self.send_error(400, "ongeldige invoer: %s" % fout)
                     return
                 except OSError as fout:
                     self.send_error(500, "vlucht starten mislukt: %s" % fout)
@@ -768,10 +861,37 @@ def run(app=None, host="0.0.0.0", port=8000):
     if ip:
         print("Vanaf ESP32/andere apparaten: http://%s:%d" % (ip, port))
         _LOG.info("LAN-adres voor de ESP32: http://%s:%d", ip, port)
+
+    # UDP-ontdekking: de ESP32 stuurt "SAURON?" naar poort 8001 en krijgt
+    # het ingest-adres terug. Zonder dit moet het laptop-IP in de firmware
+    # hardgecodeerd staan, en dat IP verandert per netwerk (thuis, drone-AP).
+    adres = ip if ip else (host if host not in ("0.0.0.0", "::")
+                           else "127.0.0.1")
+    ingest_url = "http://%s:%d/api/ingest" % (adres, port)
+
+    def _meld_zoeker(zoeker, url):
+        bericht = "ESP32 gevonden vanaf %s -> %s" % (zoeker, url)
+        print(bericht)
+        _LOG.info(bericht)
+        app.state.add_log(bericht)
+
+    ontvanger = discover.Ontvanger(ingest_url, on_zoeker=_meld_zoeker)
+    if ontvanger.start():
+        print("ESP32-ontdekking op udp/%d -> %s"
+              % (ontvanger.poort, ingest_url))
+        _LOG.info("ESP32-ontdekking op udp/%d -> %s",
+                  ontvanger.poort, ingest_url)
+    else:
+        melding = ("udp/%d bezet: ESP32-ontdekking uit (draait er nog een "
+                   "dashboard?)" % ontvanger.poort)
+        print(melding)
+        _LOG.warning(melding)
+
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nSauron gestopt.")
     finally:
+        ontvanger.stop()
         server.server_close()
         app.close()

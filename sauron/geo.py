@@ -49,6 +49,35 @@ def check_height(agl, cfg=DEFAULT):
     return None
 
 
+def pixel_area_m2(agl, cfg=DEFAULT):
+    """Grondoppervlak van één pixel als de camera recht naar beneden kijkt.
+
+    Op hoogte `agl` is de breedte van het beeld 2*agl*tan(FOV/2); gedeeld
+    door het aantal pixels geeft dat de maat van één cel op de grond. Op
+    10 m is een cel ongeveer 0,9 x 0,6 m (0,57 m2), op 30 m ruim 5 m2.
+    """
+    if agl is None or agl <= 0:
+        return None
+    breedte_m = 2.0 * agl * math.tan(math.radians(cfg.fov_h_deg / 2.0))
+    hoogte_m = 2.0 * agl * math.tan(math.radians(cfg.fov_v_deg / 2.0))
+    return (breedte_m / cfg.width) * (hoogte_m / cfg.height)
+
+
+def flame_cell_cap(agl, cfg=DEFAULT):
+    """Hoeveel cellen mag een puntbron op deze hoogte beslaan?
+
+    Een brand van `flame_max_m2` vult op hoogte minder cellen dan dichtbij.
+    Boven deze grens is het een warm oppervlak (vloer, dak, asfalt) en
+    geen vlam. Zonder hoogte vervalt de regel naar de vaste bovengrens uit
+    de config: dan is er niets te rekenen en niets te verzinnen.
+    """
+    cel = pixel_area_m2(agl, cfg)
+    if cel is None:
+        return cfg.candidate_max_area_cells
+    cellen = cfg.flame_max_m2 / cel
+    return int(max(4, min(cfg.candidate_max_area_cells, round(cellen))))
+
+
 def pixel_to_angles(x, y, cfg=DEFAULT):
     """Pixel -> kijkhoeken in graden: (alpha_rechts, beta_vooruit).
 
@@ -117,23 +146,10 @@ def _mediaan(waarden):
 
 
 class HeightReference:
-    """Robuuste hoogte boven de grond uit ruizige GPS-hoogte.
+    """GPS-hoogte minus een vaste lanceerhoogte, niet aangepast door vluchtdata.
 
-    GPS-hoogte ruist makkelijk enkele meters. In de vlucht van 15:26 was
-    het lanceerpunt 3.9 m MSL terwijl de hoogte daarna tussen -2.5 en
-    +6.3 m bewoog: AGL werd 0 tot -6 m en ELKE brand verloor daardoor
-    zijn coördinaten. Twee ingrepen:
-
-    - alleen de GROND wordt gedempt (mediaan over de laatste
-      `alt_window_samples`); de AGL zelf gebruikt de actuele hoogte, zodat
-      een klim meteen klopt en niet een halve seconde achterloopt;
-    - de grond is de LAAGSTE mediaan die we ooit zagen (de drone komt
-      niet onder de grond). Zo wordt AGL nooit negatief door ruis en zet
-      één uitschieter de referentie niet op slot.
-
-    De grond kan ook expliciet gezet worden (`set_ground`), bijvoorbeeld
-    met `--launch-alt` of de lanceerhoogte van de firmware. Een lagere
-    meting wint: een te hoge startwaarde mag de AGL niet klein houden.
+    Dit is hoogte boven het lanceerpunt, niet noodzakelijk boven terrein dat
+    onderweg hoger of lager ligt. GPS-ruis kan een negatieve waarde geven.
     """
 
     def __init__(self, cfg=DEFAULT, ground=None):
@@ -153,14 +169,14 @@ class HeightReference:
             self.set_ground(ground)
 
     def set_ground(self, ground_m):
-        """Zet de grondhoogte (MSL); alleen een lagere waarde wint."""
+        """Zet de grondhoogte (MSL) eenmaal; reset voor een nieuwe vlucht."""
         try:
             waarde = float(ground_m)
         except (TypeError, ValueError):
             return
         if not math.isfinite(waarde):
             return
-        if self._ground is None or waarde < self._ground:
+        if self._ground is None:
             self._ground = waarde
 
     def update(self, alt_msl):
@@ -178,12 +194,12 @@ class HeightReference:
         if len(self._samples) > venster:
             del self._samples[:len(self._samples) - venster]
         self._smooth = _mediaan(self._samples)
-        if self._ground is None or self._smooth < self._ground:
+        if self._ground is None:
             self._ground = self._smooth
         # AGL met de ACTUELE hoogte: de mediaan bepaalt alleen de grond.
         # Zo is een klim (25 -> 35 m) meteen 10 m en loopt de locatie niet
         # achter op de vlucht.
-        return max(0.0, hoogte - self._ground)
+        return hoogte - self._ground
 
     @property
     def ground(self):

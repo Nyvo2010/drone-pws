@@ -74,7 +74,7 @@ def _location_blocker(lat, lon, agl, gps_fix, position_age_s=None,
     if not _valid_position(lat, lon):
         return ("geen locatie: ongeldige dronepositie (%s, %s)"
                 % (lat, lon))
-    if gps_fix is not None and gps_fix < MIN_FIX_FOR_LOCATION:
+    if gps_fix is None or gps_fix < MIN_FIX_FOR_LOCATION:
         return ("geen locatie: GPS-fix te zwak (fix %s, sats nodig voor 3D)"
                 % gps_fix)
     return None
@@ -114,7 +114,8 @@ def _schat_bron_temperatuur(apparent_c, afstand_drone_m, ambient_c):
 
 def detect_event(frame, drone_lat, drone_lon, heading_deg,
                  gps_alt_now, gps_alt_launch, gps_fix=None,
-                 position_age_s=None, agl_m=None, cfg=DEFAULT):
+                 position_age_s=None, agl_m=None, cfg=DEFAULT, persist=None,
+                 known=None):
     """Verwerk één meetmoment. Retourneert een plat dict (JSON-klaar).
 
     - 'fires' bevat alleen geclassificeerde branden, elk verrijkt met
@@ -128,9 +129,14 @@ def detect_event(frame, drone_lat, drone_lon, heading_deg,
     - `agl_m` overschrijft de ruwe GPS-berekening: de server geeft hier
       de gedempte hoogte boven de grond uit `geo.HeightReference`, omdat
       GPS-hoogte enkele meters ruist en AGL daar direct van afhangt.
-    """
+    - `persist` is de aanhoudendheidskaart uit persistence.HeatMemory
+      ({celindex: score}). Zonder die kaart werkt de gewone detectie
+      precies zoals voorheen; met de kaart komen ook zwakke bronnen mee
+      die al een paar frames op dezelfde cellen warm zijn.
+    - `known` is een lijst (x, y) van al gemeten branden (de tracker).
+      Daar rond wordt per frame gekeken of de cel nog boven zijn eigen
+      grond uitkomt (nagloeien); elders worden de drempels niet verlaagd.    """
     ambient, problemen = thermal.assess_frame(frame, cfg)
-    _, threshold, hotspots = thermal.find_hotspots(frame, cfg)
 
     if agl_m is not None:
         agl = float(agl_m)
@@ -138,6 +144,48 @@ def detect_event(frame, drone_lat, drone_lon, heading_deg,
         agl = None
     else:
         agl = geo.agl_from_gps(gps_alt_now, gps_alt_launch)
+
+    # Drempels voor déze hoogte: op hoogte leest een vlam zwakker dan
+    # dichtbij. Zonder AGL (geen GPS) blijven de strenge waarden staan en
+    # doet de detectie gewoon haar best met wat ze heeft.
+    cfg = cfg.for_agl(agl)
+
+    # Hoogte gaat mee naar laag 1: op hoogte beslaat een puntbron minder
+    # cellen, dus een groot warm vlak is daar geen vlam.
+    _, threshold, hotspots = thermal.find_hotspots(frame, cfg, persist=persist,
+                                                   agl=agl)
+
+    # Keep-alive rond een al gemeten brand: een vlam die onder de drempels
+    # zakt maar op dezelfde plek nog boven zijn eigen grond uitkomt, is nog
+    # steeds een meting. Alleen dáár kijken (niet wereldwijd) houdt een
+    # lauwe steen of laptop buiten de meldingen.
+    if known:
+        matrix = thermal.to_matrix(thermal.sanitize_values(frame, cfg))
+        sigma = thermal.frame_sigma(matrix, ambient)
+        bezet = [(h["x"], h["y"]) for h in hotspots]
+        for positie in known:
+            try:
+                kx, ky = int(positie[0]), int(positie[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            kandidaat = thermal.continuation_hotspot(
+                matrix, kx, ky, ambient, sigma, cfg)
+            if kandidaat is None:
+                continue
+            # Al door de gewone baan gevonden? Dan is dat dezelfde vlek
+            # (bijv. een vlakke rand die als ruis werd beoordeeld): geef
+            # die blob de keep-alive-hint in plaats van hem dubbel te
+            # melden.
+            dichtbij = [h for h in hotspots
+                        if abs(h["x"] - kandidaat["x"]) <= 1
+                        and abs(h["y"] - kandidaat["y"]) <= 1]
+            if dichtbij:
+                for h in dichtbij:
+                    h["continuation"] = True
+                continue
+            hotspots.append(kandidaat)
+            bezet.append((kandidaat["x"], kandidaat["y"]))
+        hotspots.sort(key=lambda h: h["max_temp"], reverse=True)
 
     heading = 0.0 if heading_deg is None else float(heading_deg)
     # Montage-offset van de warmtecamera t.o.v. het kompas (config).
@@ -152,6 +200,8 @@ def detect_event(frame, drone_lat, drone_lon, heading_deg,
 
     warning = _location_blocker(drone_lat, drone_lon, agl, gps_fix,
                                 position_age_s, cfg)
+    if warning is None and (heading_deg is None or not math.isfinite(heading)):
+        warning = "geen locatie: heading ontbreekt of is ongeldig"
     for brand in fires:
         if warning is not None:
             brand.update({"hotspot_lat": None, "hotspot_lon": None,

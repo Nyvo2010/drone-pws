@@ -9,6 +9,13 @@ Drie routes naar "brand", omdat één drempel in de praktijk niet werkt:
              OF  (lokale sprong >= fire_local_delta_c EN
                   max_temp >= fire_local_abs_c EN
                   hete kern (vanaf 3 cellen))
+             OF  (contrast op afstand: lokale sprong >= fire_contrast_delta_c
+                  EN globale sprong >= fire_contrast_min_delta_c
+                  EN hete kern, vanaf 2 cellen)
+             OF  (aanhoudend: dezelfde cellen zijn al meerdere frames warm
+                  EN lokaal contrast >= weak_local_delta_c)
+             OF  (nagloeien: een al gemeten brand blijft op dezelfde plek
+                  nog boven zijn ring uitkomen)
 
 Waarom relatief en niet absoluut? Een brand is niet "warmer dan een
 vaste temperatuur", maar heter dan de grond eromheen. De absolute waarde
@@ -69,7 +76,8 @@ def classify_hotspot(hotspot, ambient, cfg=DEFAULT):
     core_contrast = hotspot.get("core_contrast")
     # Zelfde regel als in thermal.find_hotspots: groot, of een sprong die
     # alleen een vlam maakt (één pixel op hoogte telt dus mee).
-    groot = groot_genoeg(area, max_temp, cfg, ambient)
+    groot = hotspot.get("persistent") or groot_genoeg(
+        area, max_temp, cfg, ambient, local_delta)
 
     # Hoofdregel: de sprong boven de omgeving. Onafhankelijk van hoogte,
     # rook en luchttemperatuur; een vlam die een halve pixel vult zakt in
@@ -89,7 +97,40 @@ def classify_hotspot(hotspot, ambient, cfg=DEFAULT):
     kern = area <= 2 or (core_contrast is not None
                          and core_contrast >= cfg.fire_core_contrast_c)
     vuur_lokaal = bool(lokaal and kern and max_temp >= cfg.fire_local_abs_c)
-    brand = bool(((vuur_relatief or heet_absoluut) and groot) or vuur_lokaal)
+    # Vierde weg: contrast op afstand. In de vlucht van 12 nov zakte één
+    # warmtebron van 312 C naar 43-66 C bij grond van 22 C; die +20..+45 C
+    # haalde geen van de drie routes hierboven en de vlek stond 20 s lang
+    # ongemeld in beeld. Vanaf 2 cellen met een hete kern is dat een vlam:
+    # een steen of dakpan is vlak (core_contrast 0-3 C), een vlam niet.
+    vuur_contrast = bool(area >= 2
+                         and local_delta >= cfg.fire_contrast_delta_c
+                         and delta_t >= cfg.fire_contrast_min_delta_c
+                         and kern)
+    # Vijfde weg: een aanhoudende bron op dezelfde cellen. Op afstand
+    # blijft er van een vlam soms maar +6..+12 C boven de grond over; die
+    # haalt geen enkele drempel hierboven, terwijl dezelfde cellen wel
+    # secondenlang warm blijven (vlucht 12 nov 12:36: 80 s blind). De
+    # aanhoudendheid komt uit persistence.HeatMemory: één frame is geen
+    # bron, zes opeenvolgende frames op dezelfde cel wel. De lokale
+    # sprong blijft geeist, zodat een warme vloer (overal even warm) geen
+    # melding wordt.
+    aanhoudend = bool(hotspot.get("persistent")
+                      and delta_t >= cfg.weak_min_delta_c
+                      and local_delta >= cfg.weak_local_delta_c)
+    # Zesde weg: een al gemeten brand die op dezelfde plek blijft nagloeien.
+    # In de labvlucht van 13 nov stond het vuur de hele run in het midden
+    # van beeld, maar zakte het na 7 s naar +2..+8 C boven de grond: onder
+    # elke drempel hierboven, terwijl dezelfde cel meetbaar heter bleef dan
+    # de ring eromheen (z 3-7 t.o.v. de ringruis). De hint `continuation`
+    # komt alleen van de keep-alive-probe rond een bestaande track; zonder
+    # die hint wordt dezelfde cel nog steeds als ruis beoordeeld.
+    local_sigma = hotspot.get("local_sigma")
+    nagloeit = bool(hotspot.get("continuation")
+                    and local_delta >= cfg.continue_local_delta_c
+                    and (local_delta / max(local_sigma or 0.0, 0.1))
+                    >= cfg.continue_local_z)
+    brand = bool(((vuur_relatief or heet_absoluut) and groot)
+                 or vuur_lokaal or vuur_contrast or aanhoudend or nagloeit)
     verdacht = bool((delta_t >= cfg.suspect_delta_c
                      or local_delta >= cfg.suspect_delta_c) and groot)
 
@@ -113,6 +154,9 @@ def classify_hotspot(hotspot, ambient, cfg=DEFAULT):
             "sprong_boven_omgeving": bool(vuur_relatief),
             "absoluut_heet": bool(heet_absoluut),
             "lokale_sprong": bool(vuur_lokaal),
+            "lokale_contrast": bool(vuur_contrast),
+            "aanhoudend": bool(aanhoudend),
+            "nagloeien": bool(nagloeit),
             "hete_kern": bool(area >= 3 and core_contrast is not None
                               and core_contrast >= cfg.fire_core_contrast_c),
             "geen_ruis": bool(groot),

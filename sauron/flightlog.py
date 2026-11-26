@@ -8,7 +8,9 @@ editor/script. De webserver kan het ook downloaden via /api/flights.
 Regeltypen:
 - flight_start  {flight, config}            (flight bevat ook de vluchtnaam)
 - log           {message}
-- ingest        {drone, thermal, hotspots, fires, warning} (+ cells bij --capture)
+- ingest        {drone, thermal, hotspots, fires, warning, cells}
+                (cells = de ruwe 768 waarden; standaard aan, --no-capture
+                laat ze weg zodat je achteraf op echte frames kunt hertunen)
 - fire_new / fire_lost / fire_reacquired / fire_archived {fire}
 - flight_end    {reason, flight}             (zelfde flight-blok als de start)
 
@@ -40,7 +42,7 @@ def vluchtnaam(name):
 class FlightRecorder:
     """Schrijft append-only JSONL naar `directory`; één open vlucht tegelijk."""
 
-    def __init__(self, directory="logs", cfg=DEFAULT, capture_frames=False):
+    def __init__(self, directory="logs", cfg=DEFAULT, capture_frames=True):
         self.directory = Path(directory)
         self.cfg = cfg
         # True = ook het ruwe 768-punts frame per ingest bewaren (~5 kB per
@@ -55,7 +57,7 @@ class FlightRecorder:
     def flight(self):
         return dict(self._flight) if self._flight else None
 
-    def start(self, name=None):
+    def start(self, name=None, reference_fire=None):
         """Sluit een eventueel open vlucht en begin een nieuwe met naam."""
         with self._lock:
             self._close_locked("nieuwe vlucht")
@@ -78,6 +80,8 @@ class FlightRecorder:
                 # uitlegt zonder de bestandsnaam te hoeven ontcijferen.
                 "name": vluchtnaam(name),
             }
+            if reference_fire is not None:
+                self._flight.update(test_flight=True, reference_fire=dict(reference_fire))
             self._write_locked({
                 "type": "flight_start",
                 "t": self._flight["started"],

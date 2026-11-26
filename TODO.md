@@ -19,15 +19,19 @@
 - [x] Frontend: offline mono-UI, logs met echte tijdstippen, live/stale-indicator,
       brandkaarten met status, laatste meting en coördinaten kopiëren
 - [x] Server luistert op 0.0.0.0 zodat de ESP32 de laptop over WiFi kan bereiken
+- [x] UDP-ontdekking (`sauron/discover.py` in `server.run()`): ESP32 broadcast
+      "SAURON?" naar udp/8001, laptop antwoordt met het ingest-URL; nieuwe
+      zoeker komt in het logboek, poort bezet = duidelijke melding
 - [x] AGL <= 0: brand melden zonder coördinaten (geen crash/400) + waarschuwing
 - [x] Detectie op hoogte: lokale ringvergelijking (+45 C lokaal, >= 50 C
       absoluut, hete kern vanaf 3 cellen) naast +60 C globaal en 90 C EN +45 C;
       koude gaten tot 2 cellen worden samengevoegd tot één hotspot
-- [x] AGL robuust: grond = mediaan van de laatste 3 GPS-hoogtes, alleen een
-      lagere waarde wint; AGL uit de actuele hoogte (geen klim-vertraging)
+- [x] AGL: verse GPS-hoogte bij vluchtstart als vaste referentie; actuele
+       GPS-hoogte minus lanceerhoogte (eerste latere 3D-fix als fallback)
 - [x] Coördinaten uit het blob-centroid i.p.v. de heetste cel +
       `Config.heading_offset_deg` voor de montage-offset van de camera
-- [ ] Veldkalibratie: drempels (`fire_local_delta_c`, `fire_core_contrast_c`)
+- [ ] Veldkalibratie: drempels (`fire_local_delta_c`, `fire_core_contrast_c`,
+      `fire_contrast_delta_c`, `fire_contrast_min_delta_c`)
       + FOV-check 110x75 (na de vlucht: `python3 dashboard.py --capture` +
       `python3 -m sauron.replay <bestand>`)
 - [ ] GPS-positie/kompas nalopen: gelogde dronepositie lag 127 m van het
@@ -39,6 +43,23 @@
       een vaste 90 C, want de brand las 49-116 C en op hoogte vult een vlam
       soms maar 1 pixel; 640 C-gebied boven de sensorgrens wordt geklemd
       i.p.v. weggepoetst; kleurenschaal op absolute temperatuur met legenda
+- [x] Detectie op afstand herijkt op de labvlucht van 12 nov 12:25: één
+      bron zakte van 312 C naar 43-66 C bij grond van 22 C. +20 C lokaal met
+      hete kern (vanaf 2 cellen) is nu ook brand, een 2-celblob met koude ring
+      haalt de hotspotlijst, en de kleurschaal heeft vier stappen onder 90 C
+- [x] Detectie op afstand, tweede ronde: labvlucht 12 nov 12:36 stond 80 van
+      de 122 s blind. Gevoelige baan op z-score tegen de frame-ruis +
+      aanhoudendheid (`persistence.HeatMemory`), lokale sprong blijft eis,
+      hoogte begrenst de blobgrootte (`geo.flame_cell_cap`)
+- [x] Nagloeien: een gemeten brand die onder de drempels zakt blijft gemeld
+      zolang dezelfde plek boven zijn eigen ring uitkomt (labvlucht 13 nov
+      12:29: vuur 40 s in beeld, +2..+8 C). Keep-alive-probe rond de track,
+      geen wereldwijde drempelverlaging
+- [x] Hoogte-afhankelijke drempels (`Config.for_agl`): op 30 m AGL losser dan
+      op 5 m, zodat een vlam op hoogte niet gemist wordt en een warm voorwerp
+      dichtbij geen brand wordt
+- [x] Ruwe frames standaard in het vluchtbestand (`--no-capture` laat ze weg):
+      zonder frames kun je een gemiste melding achteraf niet terugkijken
 - [x] Dode pixels / I2C-uitschieters filteren (-20..600 C -> mediaan), ook voor het canvas
 - [x] Locatie alleen bij fix >= 2, geldige positie en bekende hoogte (anders brand zonder coördinaten)
 - [x] Ingest tolerant voor het firmware-contract + afgewezen POSTs in het logboek

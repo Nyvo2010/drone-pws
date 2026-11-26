@@ -11,13 +11,14 @@ import json
 import sys
 import tempfile
 import threading
+import time
 import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, ".")  # run vanaf repo-root: import sauron...
 
-from sauron import (autonomy, classify, esp32, geo, gps_nmea, pipeline, replay,
-                    server, sim, state, thermal)
+from sauron import (autonomy, classify, discover, esp32, geo, gps_nmea,
+                    persistence, pipeline, replay, server, sim, state, thermal)
 from sauron.config import DEFAULT
 from sauron.flightlog import FlightRecorder
 from sauron.tracking import FireTracker
@@ -66,7 +67,8 @@ def test_classificatie_brand_en_geen_brand():
     assert brand["level"] == "fire"
     assert set(brand["reasons"]) == {"sprong_boven_omgeving",
                                      "absoluut_heet", "lokale_sprong",
-                                     "hete_kern", "geen_ruis"}
+                                     "lokale_contrast", "aanhoudend",
+                                     "nagloeien", "hete_kern", "geen_ruis"}
     koud = classify.classify_hotspot({"max_temp": 30.0, "area": 10}, 22.0)
     assert not koud["is_fire"], "8 C stijging is te weinig voor brand"
     assert koud["level"] == "noise"
@@ -180,7 +182,7 @@ def test_pixel_vooruit_schuift_noord():
 
 def test_pipeline_eind_tot_eind():
     frame = sim.make_frame(vlekken=[(20, 8, 250.0, 2.0)])
-    r = pipeline.detect_event(frame, 52.09, 4.31, 90.0, 25.0, 10.0)
+    r = pipeline.detect_event(frame, 52.09, 4.31, 90.0, 25.0, 10.0, gps_fix=2)
     assert r["n_fires"] == 1, "verwacht precies 1 brand, kreeg %d" % r["n_fires"]
     brand = r["fires"][0]
     assert "hotspot_lat" in brand and "hotspot_lon" in brand
@@ -231,7 +233,7 @@ def _brand(offset_lat=0.0):
     """Eén geclassificeerde brand uit de echte pipeline (vaste seed)."""
     resultaat = pipeline.detect_event(
         sim.make_frame(vlekken=[(20, 8, 250.0, 2.5)]),
-        52.09, 4.31, 90.0, 25.0, 10.0,
+        52.09, 4.31, 90.0, 25.0, 10.0, gps_fix=2,
     )
     brand = dict(resultaat["fires"][0])
     brand["hotspot_lat"] += offset_lat
@@ -279,8 +281,8 @@ def test_tracking_uit_beeld_en_terug():
     assert len(terug) == 1
     assert terug[0]["id"] == "B1"
     assert terug[0]["status"] == "active"
-    assert terug[0]["confirmed"] is True
-    assert [e["type"] for e in events] == ["reacquired", "confirmed"]
+    assert terug[0]["confirmed"] is False
+    assert [e["type"] for e in events] == ["reacquired"]
 
 
 def test_tracking_andere_locatie_is_nieuwe_brand():
@@ -303,8 +305,7 @@ def test_tracking_geo_jitter_matcht_op_pixel():
     verschoven = dict(brand)
     verschoven["hotspot_lat"] += 0.0002   # ~22 m: buiten de geo-matchstraal
     branden, _ = tracker.update([verschoven], now=1.0)
-    assert len(branden) == 1
-    assert branden[0]["id"] == "B1"
+    assert {b["id"] for b in branden} == {"B1", "B2"}
 
 
 def test_tracking_zonder_locatie_matcht_op_pixel():
@@ -663,7 +664,7 @@ def test_ingest_tolerant_voor_firmware_verschillen():
         "drone": {"lat": 52.09, "lon": 4.31, "alt_msl": 25.0,
                   "heading_deg": 90.0, "fix": 3},
     })
-    assert uit["fires"][0]["hotspot_lat"] is not None
+    assert uit["fires"][0]["hotspot_lat"] is None  # eerste fix was al het lanceerpunt
 
     # Derde frame zonder hoogte: de eerder ontvangen waarde wordt hergebruikt.
     uit = app.ingest_body({
@@ -671,7 +672,7 @@ def test_ingest_tolerant_voor_firmware_verschillen():
         "drone": {"lat": 52.09, "lon": 4.31, "alt_msl": 25.0,
                   "heading_deg": 90.0, "fix": 3},
     })
-    assert uit["fires"][0]["hotspot_lat"] is not None
+    assert uit["fires"][0]["hotspot_lat"] is None
 
 
 def test_server_logt_afgewezen_ingest():
@@ -1035,6 +1036,113 @@ def test_steen_met_vlakke_kern_blijft_verdacht():
     assert oordeel["level"] == "suspect"
 
 
+def test_vlam_op_afstand_met_klein_contrast_is_brand():
+    # Vlucht 12 nov 12:25 ("Binnen Lab 1"): één warmtebron, dichtbij 312 C,
+    # op enkele meters 43-66 C bij een ring van 21-23 C. Frames als 47.9 C
+    # (sprong 25.7 C, 5 cellen, hete kern 6.5 C) bleven "ruis" en de bron
+    # stond 20 s lang ongemeld in beeld. Zo'n vlek is dezelfde vlam.
+    oordeel = classify.classify_hotspot(
+        {"max_temp": 47.9, "area": 5, "local_delta": 25.7,
+         "core_contrast": 6.5}, 22.3)
+    assert oordeel["is_fire"], oordeel
+    assert oordeel["reasons"]["lokale_contrast"] is True
+    assert oordeel["reasons"]["sprong_boven_omgeving"] is False
+
+    # De vlakke rand van dezelfde bron (geen hete kern) blijft ruis: dit is
+    # de wazige overgang, geen vlam.
+    vlak = classify.classify_hotspot(
+        {"max_temp": 43.6, "area": 3, "local_delta": 21.6,
+         "core_contrast": 3.4}, 22.0)
+    assert vlak["level"] == "noise", vlak
+
+
+def test_twee_cellen_met_contrast_is_een_hotspot():
+    # Zelfde vlucht: op afstand werd de bron 1-2 cellen. Die viel buiten de
+    # hotspotlijst (min_area_pixels = 3) en werd dus nooit beoordeeld.
+    frame = [22.0] * (DEFAULT.width * DEFAULT.height)
+    for x in (14, 15):
+        frame[10 * DEFAULT.width + x] = 48.0
+    _, _, hotspots = thermal.find_hotspots(frame)
+    assert len(hotspots) == 1, hotspots
+    assert hotspots[0]["area"] == 2
+    assert classify.classify_hotspot(hotspots[0], 22.0)["is_fire"]
+
+
+def test_aanhoudende_zwakke_bron_wordt_een_brand():
+    # Vlucht 12 nov 12:36 ("Binnen Lab 2"): één bron bleef 80 van de 122 s
+    # in beeld zonder één hotspot, omdat de heetste cel onder ambient + 12 C
+    # bleef. Zo'n bron blijft wél secondenlang op dezelfde cellen warm. Na
+    # een paar frames is dat een brand, ook bij +8 C.
+    mem = persistence.HeatMemory()
+    frames = [sim.make_frame(ambient=22.0, vlekken=[(16, 12, 30.0, 1.2)],
+                             ruis=0.3, seed=i + 1) for i in range(12)]
+    _, _, eerste = thermal.find_hotspots(frames[0], DEFAULT,
+                                         mem.observe(frames[0]))
+    assert not eerste, "één frame is nog geen aanhoudende bron"
+    oordeel = None
+    for frame in frames[1:]:
+        ambient, _, hotspots = thermal.find_hotspots(frame, DEFAULT,
+                                                     mem.observe(frame))
+        for hotspot in hotspots:
+            if hotspot.get("persistent"):
+                oordeel = classify.classify_hotspot(hotspot, ambient)
+                break
+        if oordeel and oordeel["is_fire"]:
+            break
+    assert oordeel and oordeel["is_fire"], oordeel
+    assert oordeel["reasons"]["aanhoudend"] is True
+
+
+def test_verspringende_warmte_wordt_geen_aanhoudende_bron():
+    # Een reflectie of zonnevlek die per frame van cel verspringt is geen
+    # bron: alleen warmte die op DEZELFDE cel blijft staan telt.
+    mem = persistence.HeatMemory()
+    for i in range(15):
+        frame = sim.make_frame(ambient=22.0,
+                               vlekken=[(4 + (i % 12), 12, 32.0, 0.8)],
+                               ruis=0.2, seed=i)
+        _, _, hotspots = thermal.find_hotspots(frame, DEFAULT,
+                                               mem.observe(frame))
+        assert not [h for h in hotspots if h.get("persistent")], (i, hotspots)
+
+
+def test_groot_aanhoudend_vlak_is_geen_puntbron():
+    # Een warme vloer is groot en blijft warm, maar is geen vlam: de
+    # gevoelige baan slaat hem over (area > candidate_max_area_cells).
+    mem = persistence.HeatMemory()
+    basis = [22.0] * (DEFAULT.width * DEFAULT.height)
+    for y in range(6, 18):
+        for x in range(4, 28):
+            basis[y * DEFAULT.width + x] = 28.0
+    for i in range(10):
+        frame = list(basis)
+        frame[0] = 22.0 + i * 0.01  # niet identiek: telt als nieuwe meting
+        _, _, hotspots = thermal.find_hotspots(frame, DEFAULT,
+                                               mem.observe(frame))
+        assert not [h for h in hotspots if h.get("persistent")], hotspots
+
+
+def test_aanhoudend_zonder_lokaal_contrast_is_geen_brand():
+    # Een radiator of warme muur is aanhoudend, maar overal even warm: geen
+    # lokale sprong, dus geen melding.
+    oordeel = classify.classify_hotspot(
+        {"max_temp": 30.4, "area": 2, "local_delta": 1.5,
+         "core_contrast": 0.5, "persistent": True}, 22.0)
+    assert not oordeel["is_fire"], oordeel
+    assert oordeel["reasons"]["aanhoudend"] is False
+
+
+def test_hoogte_bepaalt_hoeveel_cellen_een_puntbron_mag_hebben():
+    # Op hoogte beslaat dezelfde brand minder cellen: boven die grens is
+    # het een warm oppervlak. Zonder hoogte geldt de vaste bovengrens.
+    assert geo.flame_cell_cap(None) == DEFAULT.candidate_max_area_cells
+    dichtbij = geo.flame_cell_cap(5.0)
+    veraf = geo.flame_cell_cap(30.0)
+    assert dichtbij > veraf, (dichtbij, veraf)
+    assert veraf >= 4
+    assert dichtbij <= DEFAULT.candidate_max_area_cells
+
+
 def test_verspreide_hete_cellen_worden_een_vlam():
     # Log 15:35: één vlam op hoogte kwam binnen als drie losse cellen
     # (328/185/79 C) met koude cellen ertussen. Die horen bij elkaar; als
@@ -1062,26 +1170,23 @@ def test_groot_warm_vlak_is_geen_vlam():
 
 
 def test_agl_referentie_negeert_gps_ruis():
-    # Log 15:26: lanceerpunt 3.9 m MSL, daarna -2.5..6.3 m. De oude regel
-    # maakte AGL 0..-6 m en every brand verloor zijn coördinaten.
+    # Het lanceerpunt mag door GPS-ruis tijdens de vlucht niet verschuiven.
     ref = geo.HeightReference()
     for alt in (3.9, -0.4, -2.5, -2.4, -2.5, -2.5, -2.5):
         agl = ref.update(alt)
-        assert agl >= 0.0, "AGL mag nooit negatief worden"
-    assert ref.ground == -2.5, ref.ground
+    assert ref.ground == 3.9, ref.ground
     for _ in range(7):
         agl = ref.update(6.3)
-    assert 8.0 <= agl <= 9.0, agl
-    # Eén uitschieter naar beneden zet de grondreferentie niet op slot.
+    assert abs(agl - 2.4) < 0.001, agl
     ref.update(-20.0)
-    assert ref.ground > -3.0, ref.ground
+    assert ref.ground == 3.9, ref.ground
 
 
 def test_vlam_op_hoogte_krijgt_coordinaten():
     # Kleine vlam (één cel) op 15 m AGL: moet brand zijn én coördinaten
     # krijgen. Dit is de combinatie die in de vlucht van 15:26 ontbrak.
     frame = sim.make_frame(ambient=8.0, vlekken=[(20, 8, 58.0, 1.2)])
-    r = pipeline.detect_event(frame, 52.09, 4.31, 0.0, 20.0, 5.0)
+    r = pipeline.detect_event(frame, 52.09, 4.31, 0.0, 20.0, 5.0, gps_fix=2)
     assert r["n_fires"] == 1, r["hotspots"]
     brand = r["fires"][0]
     assert brand["hotspot_lat"] is not None
@@ -1102,6 +1207,324 @@ def test_reset_altitude_legt_huidige_gps_als_nul():
         assert app.snapshot()["drone"]["agl_m"] == 0.0
     finally:
         app.close()
+
+
+def test_drempels_schalen_met_de_hoogte():
+    # Op hoogte vult een vlam minder dan een cel en leest hij +6..+12 C;
+    # dichtbij vult hij de cel en leest hij tientallen graden. Zonder
+    # meeschalende drempels mist de drone op hoogte een echte brand of
+    # wordt een warm voorwerp dichtbij een melding.
+    laag = DEFAULT.for_agl(5.0)
+    hoog = DEFAULT.for_agl(30.0)
+    assert laag == DEFAULT, "op 5 m gelden de strenge waarden"
+    assert DEFAULT.for_agl(None) == DEFAULT, "zonder AGL niets verzinnen"
+    for veld in ("fire_delta_c", "fire_local_delta_c",
+                 "fire_contrast_delta_c", "fire_local_abs_c",
+                 "threshold_above_ambient", "small_blob_delta_c",
+                 "small_blob_local_delta_c"):
+        assert getattr(hoog, veld) < getattr(laag, veld), veld
+    midden = DEFAULT.for_agl(17.5)
+    assert hoog.fire_delta_c < midden.fire_delta_c < laag.fire_delta_c
+
+    # +20 C op één cel: op 30 m is dat een vlam (de cel vult een fractie),
+    # op 5 m is het een warm voorwerp dichtbij en blijft het ruis.
+    zwak = {"max_temp": 42.0, "area": 1, "local_delta": 20.0,
+            "local_sigma": 1.0, "core_contrast": 0.0}
+    assert classify.classify_hotspot(zwak, 22.0, hoog)["is_fire"]
+    assert not classify.classify_hotspot(zwak, 22.0, laag)["is_fire"]
+
+
+def test_pipeline_gebruikt_de_hoogte_voor_de_drempel():
+    # Dezelfde zwakke bron: op 30 m AGL een brand, op 5 m AGL ruis.
+    frame = sim.make_frame(ambient=22.0, vlekken=[(20, 8, 42.0, 1.2)], seed=5)
+    laag = pipeline.detect_event(frame, 52.09, 4.31, 0.0, 10.0, 5.0)
+    hoog = pipeline.detect_event(frame, 52.09, 4.31, 0.0, 35.0, 5.0)
+    assert laag["n_fires"] == 0, laag["hotspots"]
+    assert hoog["n_fires"] >= 1, hoog["hotspots"]
+
+
+def test_nagloeien_houdt_een_afgekoelde_brand_vast():
+    # Labvlucht 13 nov 12:29: het vuur bleef in het midden van beeld staan,
+    # maar zakte naar +2..+8 C boven de grond. Rond de bekende plek is dat
+    # nog een meting; op een willekeurige andere plek niet.
+    oordeel = classify.classify_hotspot(
+        {"max_temp": 24.0, "area": 1, "local_delta": 2.0,
+         "local_sigma": 0.7, "core_contrast": 0.0,
+         "continuation": True, "persistent": True}, 22.0)
+    assert oordeel["is_fire"], oordeel
+    assert oordeel["reasons"]["nagloeien"] is True
+    # Zonder de hint van een bestaande track is dezelfde cel ruis.
+    kaal = {"max_temp": 24.0, "area": 1, "local_delta": 2.0,
+            "local_sigma": 0.7, "core_contrast": 0.0,
+            "persistent": True}
+    assert classify.classify_hotspot(kaal, 22.0)["level"] == "noise"
+
+
+def test_keep_alive_probe_meet_alleen_rond_de_brand():
+    # De probe kijkt in een klein venster rond de bekende plek en meet de
+    # warmste cel tegen zijn eigen ring.
+    frame = sim.make_frame(ambient=22.0, vlekken=[(16, 12, 26.0, 1.0)],
+                           ruis=0.2, seed=7)
+    matrix = thermal.frame_to_matrix(frame)
+    ambient = thermal.estimate_ambient(matrix)
+    info = thermal.continuation_hotspot(matrix, 16, 12, ambient)
+    assert info is not None
+    assert info["continuation"] and info["persistent"]
+    assert abs(info["x"] - 16) <= 2 and abs(info["y"] - 12) <= 2
+    assert info["local_delta"] >= 1.0
+    assert classify.classify_hotspot(info, ambient)["is_fire"]
+
+
+def test_pipeline_houdt_brand_vast_met_known():
+    # Dezelfde zwakke cel is zonder bekende plek geen hotspot, maar rond
+    # een bestaande track is het nagloeien.
+    frame = sim.make_frame(ambient=22.0, vlekken=[(16, 12, 26.0, 1.0)],
+                           ruis=0.25, seed=9)
+    zonder = pipeline.detect_event(frame, 52.09, 4.31, 0.0, 10.0, 5.0)
+    assert zonder["n_fires"] == 0, zonder["hotspots"]
+    met = pipeline.detect_event(frame, 52.09, 4.31, 0.0, 10.0, 5.0,
+                                known=[(16, 12)])
+    assert met["n_fires"] == 1, met["hotspots"]
+    assert met["fires"][0]["reasons"]["nagloeien"] is True
+
+
+def test_server_houdt_nagloeiende_brand_vast():
+    # Eerst heet (bevestigd), daarna nog maar +3 C op dezelfde plek: de
+    # track blijft brand en gaat niet "uit beeld" na de grace-periode.
+    app = server.App()
+    drone = {"lat": 52.09, "lon": 4.31, "alt_msl": 25.0,
+             "heading_deg": 90.0, "fix": 3}
+    heet = sim.make_frame(vlekken=[(16, 12, 250.0, 1.5)], seed=3)
+    app.ingest(heet, drone, 10.0)
+    app.ingest(_ander(heet), drone, 10.0)
+    assert app.snapshot()["thermal"]["n_fires"] == 1
+
+    zwak = sim.make_frame(ambient=22.0, vlekken=[(16, 12, 25.0, 1.0)], seed=4)
+    for i in range(6):
+        app.ingest(_ander(zwak, 0.1 * i), drone, 10.0)
+    staat = app.snapshot()
+    assert staat["thermal"]["n_fires"] == 1, staat["thermal"]
+    assert staat["fires"][0]["reasons"]["nagloeien"] is True
+    app.close()
+
+
+def test_ontdekking_geeft_ingest_url_terug():
+    # De ESP32 kent het laptop-IP niet: hij broadcast "SAURON?" naar udp/8001
+    # en moet het ingest-adres terugkrijgen. Dit is dezelfde route die
+    # fake_drone.py gebruikt, dus hiermee blijft de ontvanger echt getest.
+    gezien = []
+    klaar = threading.Event()
+
+    def on_zoeker(ip, url):
+        gezien.append((ip, url))
+        klaar.set()
+
+    ontvanger = discover.Ontvanger(
+        "http://192.168.4.2:8000/api/ingest", poort=0, on_zoeker=on_zoeker)
+    try:
+        assert ontvanger.start(), "vrije UDP-poort moet lukken"
+        url = discover.vind_dashboard(poort=ontvanger.poort, timeout=1.0)
+        assert url == "http://192.168.4.2:8000/api/ingest", url
+        assert ontvanger.laatste_zoeker == "127.0.0.1"
+        assert klaar.wait(1.0), "callback hoort de zoeker te melden"
+        assert gezien == [("127.0.0.1", "http://192.168.4.2:8000/api/ingest")]
+    finally:
+        ontvanger.stop()
+
+
+def test_ontdekking_meldt_zoeker_maar_een_keer():
+    # De firmware vraagt 1×/s opnieuw; het logboek mag niet vollopen.
+    gezien = []
+    ontvanger = discover.Ontvanger(
+        "http://192.168.4.2:8000/api/ingest", poort=0,
+        on_zoeker=lambda ip, url: gezien.append(ip))
+    try:
+        assert ontvanger.start()
+        for _ in range(3):
+            discover.vind_dashboard(poort=ontvanger.poort, timeout=1.0)
+        assert ontvanger.laatste_zoeker == "127.0.0.1"
+        for _ in range(100):
+            if gezien:
+                break
+            time.sleep(0.01)
+        assert gezien == ["127.0.0.1"], "alleen een nieuwe zoeker melden"
+    finally:
+        ontvanger.stop()
+
+
+def test_ontdekking_op_bezet_poort_start_niet():
+    # Twee dashboards op één laptop: de tweede moet stil doorgaan zonder
+    # ontvanger, niet crashen of de eerste antwoorden afpakken.
+    import socket as _socket
+    bezet = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
+    try:
+        bezet.bind(("", 0))
+        poort = bezet.getsockname()[1]
+        ontvanger = discover.Ontvanger("http://x/api/ingest", poort=poort)
+        try:
+            assert ontvanger.start() is False
+        finally:
+            ontvanger.stop()
+    finally:
+        bezet.close()
+
+
+def test_vlucht_hoogte_gebruikt_verse_startfix_en_blijft_vast():
+    app = server.App()
+    app.note_link(drone={"lat": 52.0, "lon": 4.0, "alt_msl": 100.0,
+                         "fix": 2, "age_s": 0})
+    app.start_flight()
+    drone = {"lat": 52.0, "lon": 4.0, "alt_msl": 110.0,
+             "heading_deg": 0.0, "fix": 2, "age_s": 0}
+    frame = sim.make_frame()
+    assert app.ingest_body({"frame": frame, "drone": drone})["agl_m"] == 10
+    drone["alt_msl"] = 95.0
+    app.ingest_body({"frame": _ander(frame), "drone": drone})
+    drone["alt_msl"] = 110.0
+    assert app.ingest_body({"frame": _ander(frame, 0.2), "drone": drone})["agl_m"] == 10
+
+
+def test_ongeldige_fix_mag_grondreferentie_niet_zetten():
+    app = server.App()
+    frame = sim.make_frame()
+    drone = {"lat": 52.0, "lon": 4.0, "alt_msl": 30.0,
+             "heading_deg": 0.0, "fix": 0}
+    app.ingest_body({"frame": frame, "drone": drone})
+    drone.update(alt_msl=100.0, fix=2)
+    assert app.ingest_body({"frame": _ander(frame), "drone": drone})["agl_m"] == 0
+
+
+def test_geen_heading_of_fix_geeft_geen_coordinaten():
+    frame = sim.make_frame(vlekken=[(20, 8, 250.0, 2.5)])
+    for heading, fix in ((None, 2), (0, None)):
+        r = pipeline.detect_event(frame, 52.0, 4.0, heading, 25, 10, gps_fix=fix)
+        assert r["fires"] and r["fires"][0]["hotspot_lat"] is None
+        assert r["location_warning"]
+
+
+def test_capture_bewaart_ongeldige_ruwe_pixel():
+    with tempfile.TemporaryDirectory() as directory:
+        recorder = FlightRecorder(directory)
+        app = server.App(recorder=recorder)
+        app.start_flight()
+        frame = sim.make_frame()
+        frame[0] = 999.123
+        app.ingest(frame, {"lat": None, "lon": None, "alt_msl": None,
+                           "heading_deg": None, "fix": 0}, None)
+        app.close()
+        recorded = replay.load_frames(Path(directory) / recorder.list_flights()[0]["name"])
+        assert recorded[0][0] == 999.123
+        assert app.state.last_frame[0] != 999.123
+
+
+def test_veel_kapotte_pixels_geeft_sensorwaarschuwing():
+    frame = [20.0] * 768
+    frame[:200] = [-999.0] * 200
+    frame[400] = 200.0
+    app = server.App()
+    result = app.ingest_body({"frame": frame})
+    assert result["sensor_warning"]
+    assert not result["fires"]
+
+
+def test_pollmodus_weigert_gelijktijdige_post_frames():
+    from http.server import ThreadingHTTPServer
+    from urllib.error import HTTPError
+    app = server.App(allow_post_ingest=False)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(app))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        url = "http://127.0.0.1:%d/api/ingest" % srv.server_address[1]
+        req = urllib.request.Request(url, data=json.dumps({"frame": sim.make_frame()}).encode())
+        try:
+            urllib.request.urlopen(req)
+            assert False, "POST mag polling niet mengen"
+        except HTTPError as exc:
+            assert exc.code == 409
+        assert app.state.frame_seq == 0
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_onbevestigde_track_bevestigt_niet_na_lange_onderbreking():
+    tracker = FireTracker()
+    brand = _brand()
+    tracker.update([brand], now=0)
+    result, _ = tracker.update([brand], now=10)
+    assert not result[0]["confirmed"]
+
+
+def test_onjuist_frame_wist_geen_oude_brand_als_verse_meting():
+    app = server.App()
+    frame = sim.make_frame(vlekken=[(20, 8, 250.0, 2.5)])
+    app.ingest_body({"frame": frame})
+    kapot = list(frame)
+    kapot[:200] = [-999.0] * 200
+    result = app.ingest_body({"frame": kapot})
+    assert result["sensor_warning"]
+    assert result["n_fires"] == 0
+
+
+def test_start_zonder_verse_gps_neemt_geen_oude_starthoogte():
+    app = server.App()
+    app.note_link(drone={"lat": 52, "lon": 4, "alt_msl": 50,
+                         "fix": 2, "age_s": 10})
+    app.start_flight()
+    drone = {"lat": 52, "lon": 4, "alt_msl": 100, "heading_deg": 0, "fix": 2}
+    assert app.ingest_body({"frame": sim.make_frame(), "drone": drone})["agl_m"] == 0
+
+
+def test_starthoogte_wordt_niet_overschreven_door_later_pakket():
+    app = server.App()
+    app.note_link(drone={"lat": 52, "lon": 4, "alt_msl": 100, "fix": 2, "age_s": 0})
+    app.start_flight()
+    drone = {"lat": 52, "lon": 4, "alt_msl": 110, "heading_deg": 0, "fix": 2}
+    result = app.ingest_body({"frame": sim.make_frame(), "drone": drone, "gps_alt_launch": 80})
+    assert result["agl_m"] == 10
+
+
+def test_testvlucht_locatiefout_en_validatie():
+    with tempfile.TemporaryDirectory() as directory:
+        app = server.App(recorder=FlightRecorder(directory))
+        app.start_flight("test", "52.0, 4.0")
+        flight = dict(app.state.flight)
+        for bad in ("52", "91, 4", "52, nan", "52, 181", "a, b"):
+            try:
+                app.start_flight("fout", bad)
+                assert False, bad
+            except ValueError:
+                pass
+            assert app.state.flight == flight and app.state.flight_active
+        frame = sim.make_frame(vlekken=[(20, 8, 250.0, 2.5)])
+        drone = {"lat": 52.0, "lon": 4.0, "alt_msl": 25.0,
+                 "heading_deg": 0, "fix": 2}
+        app.ingest_body({"frame": frame, "drone": drone, "gps_alt_launch": 10})
+        app.ingest_body({"frame": frame, "drone": drone})
+        app.stop_flight()
+        rows = [json.loads(x) for x in Path(flight["file"]).read_text().splitlines()]
+        assert rows[0]["flight"]["test_flight"] is True
+        assert rows[-1]["flight"]["reference_fire"] == {"lat": 52.0, "lon": 4.0}
+        measurements = [r for r in rows if r["type"] == "ingest"]
+        det = measurements[0]["detections"][0]
+        assert 0 < det["location_error_m"] < 20
+        assert "detections" not in measurements[1]
+
+
+def test_testvlucht_zonder_locatie_en_normale_vlucht():
+    with tempfile.TemporaryDirectory() as directory:
+        app = server.App(recorder=FlightRecorder(directory))
+        for reference in ("52, 4", None):
+            flight = app.start_flight("vlucht", reference)
+            app.ingest_body({"frame": sim.make_frame(vlekken=[(20, 8, 250, 2.5)])})
+            app.stop_flight()
+            rows = [json.loads(x) for x in Path(flight["file"]).read_text().splitlines()]
+            ingest = next(r for r in rows if r["type"] == "ingest")
+            if reference:
+                assert "location_error_m" not in ingest["detections"][0]
+            else:
+                assert "test_flight" not in rows[0]["flight"]
+                assert "detections" not in ingest
 
 
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

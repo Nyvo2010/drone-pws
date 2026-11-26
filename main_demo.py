@@ -62,14 +62,14 @@ def main():
     toon_heatmap(frame_brand)
     resultaat = pipeline.detect_event(frame_brand, drone["lat"], drone["lon"],
                                       drone["heading"], drone["alt_nu"],
-                                      drone["alt_lancering"])
+                                      drone["alt_lancering"], gps_fix=2)
     toon_resultaat("scenario 1: brand aanwezig", resultaat)
 
     # Scenario 2: geen brand (alleen warme dag + ruis).
     frame_leeg = make_frame(ambient=28.0, vlekken=[])
     resultaat2 = pipeline.detect_event(frame_leeg, drone["lat"], drone["lon"],
                                        drone["heading"], drone["alt_nu"],
-                                       drone["alt_lancering"])
+                                       drone["alt_lancering"], gps_fix=2)
     toon_resultaat("scenario 2: geen brand", resultaat2)
 
     # NMEA-voorbeeld: zo komt de GPS-hoogte straks binnen via de FC.

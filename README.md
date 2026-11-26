@@ -10,7 +10,7 @@ Short project description (edit me).
 Geen installatie nodig: alleen Python 3 (stdlib, werkt offline).
 
 ```bash
-python3 tests/test_sauron.py   # 51 tests, moeten allemaal slagen
+python3 tests/test_sauron.py   # tests moeten allemaal slagen
 ```
 
 ## Netwerk Architectures
@@ -25,7 +25,9 @@ de thermische sensor (MLX90640) én de GPS van de flight controller
 
 Datastromen:
 - **RGB**: MJPEG-stream `http://192.168.4.1:81/stream` (direct in browser `<img>`)
-- **Thermal + GPS**: ESP32 POSTt naar `http://<laptop>:8000/api/ingest`
+- **Thermal + GPS**: standaard haalt de laptop de data op via `/api/data`
+  en `/api/gps`. Als alternatief kan de ESP32 POSTen naar
+  `http://<laptop>:8000/api/ingest` met `--ingest-mode post` op de laptop,
   met `{frame: [768 floats], drone: {lat, lon, alt_msl, heading_deg,
   fix, sats, hdop}, gps_alt_launch}`
 
@@ -33,8 +35,8 @@ Datastromen:
   geaccepteerd (`temps` i.p.v. `frame`, `heading` i.p.v. `heading_deg`,
   `alt` i.p.v. `alt_msl`, of een genest 24x32-frame), en
   `gps_alt_launch` hoeft maar één keer per vlucht mee: de laptop onthoudt
-  hem. Ontbreekt hij toch, dan komen er wel branden maar geen
-  coördinaten — geen 400. Een pakket dat écht niet klopt verschijnt als
+  hem. Ontbreekt hij, dan gebruikt de laptop bij voorkeur de GPS-hoogte bij
+  vluchtstart. Een pakket dat écht niet klopt verschijnt als
   `ingest afgewezen: ...` in het logboek, zodat je in het veld ziet wat
   er misgaat in plaats van alleen "niet verbonden".
 - Geen separates telemetry-radiolink nodig: alles over één WiFi-verbinding.
@@ -43,7 +45,8 @@ Datastromen:
 
 ```bash
 python3 dashboard.py --demo    # zonder hardware: gesimuleerde live-feed
-python3 dashboard.py           # echt: wacht op POST /api/ingest (ESP32-forwarder)
+python3 dashboard.py           # echt: pollt /api/data en /api/gps op de ESP32
+python3 dashboard.py --ingest-mode post  # alternatief: POSTs ontvangen
 ```
 
 Open daarna: http://localhost:8000 — live RGB + thermal-canvas + GPS +
@@ -51,6 +54,11 @@ branden + logboek. De server luistert standaard op `0.0.0.0:8000`, zodat de
 ESP32 op het WiFi-access point naar `http://<laptop-ip>:8000/api/ingest` kan
 POSTen; de startup-regel print dat LAN-adres. Alleen lokaal testen kan met
 `--host 127.0.0.1`.
+
+De laptop adverteert zichzelf ook via UDP: de ESP32 broadcast `SAURON?` naar
+poort 8001 en krijgt het ingest-adres terug (startup-regel
+`ESP32-ontdekking op udp/8001 -> ...`). Zo hoeft het laptop-IP niet in de
+firmware te staan als het netwerk verandert.
 
 Bij het openen toont het dashboard alleen het startscherm: de titel, een
 knop **start vlucht**, een veld **vluchtnaam** en hoeveel van de vier
@@ -62,6 +70,22 @@ toont de vluchtnaam en de **duur**; met **stop vlucht** sluit je de vlucht
 af. Het vluchtbestand wordt gewoon in `logs/` bewaard en bevat de
 vluchtnaam in `flight_start` (en `flight_end`); daarna komt het startscherm
 terug en zijn alle live-data gereset.
+
+Voor een testvlucht kun je bij het starten optioneel de bekende brandlocatie
+invullen als decimale breedtegraad en lengtegraad, bijvoorbeeld
+`51.909771, 5.827337`. Het vluchtbestand markeert de testvlucht en bewaart
+de referentie in `flight_start` en `flight_end`. Bij nieuwe metingen bevat
+`detections` de gedetecteerde bronnen; `location_error_m` geeft de afstand
+in meters tot de referentie, alleen als de berekende locatie beschikbaar is.
+Herhaalde frames krijgen geen nieuwe meting. De referentie beïnvloedt de
+detectie en tracking niet; zonder referentie blijft het logformaat ongewijzigd.
+
+Bij de start wordt de laatste verse GPS-hoogte met 3D-fix vastgelegd als
+lanceerhoogte. De hoogte is de actuele GPS-hoogte minus die startwaarde.
+Zonder geldige fix bij de start wordt de eerste latere 3D-fix gebruikt:
+start daarom op de grond en wacht op GPS. Met `--launch-alt` kun je een vaste
+referentie opgeven. GPS-ruis kan enkele meters fout geven; deze hoogte is
+ten opzichte van het lanceerpunt, niet noodzakelijk het terrein onder de drone.
 
 ### Branden over meerdere frames
 
@@ -95,9 +119,25 @@ Een vlam die op hoogte maar één cel vult zakt in absolute temperatuur maar
 blijft heter dan de grond naast hem; +45 °C lokaal (en ≥ 50 °C absoluut, en
 vanaf 3 cellen een hete kern van ≥ 6 °C boven het vlek­gemiddelde) is een
 brand. Zo werd een echt vuur dat 25 s op 45-66 °C stond (11 nov 14:50) niet
-langer gemist. Een groot zonverwarmd dak heeft een ring die net zo warm is
-als het dak zelf, een steen is vlak van temperatuur: die vallen af. Hete
-cellen met kleine koude gaten ertussen (rook, één cel net onder de drempel)
+langer gemist. Een groot zonverwarmd dak heeft een ring die net zo warm isals het dak zelf, een steen is vlak van temperatuur: die vallen af. Vanaf
+twee cellen met een hete kern geldt al +20 °C boven de ring (en +15 °C boven
+de omgeving van het hele beeld) als brand: in de labvlucht van 12 nov zakte
+één bron van 312 °C naar 43-66 °C bij grond van 22 °C en stond die 20 s lang
+ongemeld in beeld. Twee cellen met een koude ring halen nu ook de
+hotspotlijst; één pixel blijft streng (≥ 60 °C sprong of ≥ 200 °C).
+
+Maar een harde grens blijft een grens: in de labvlucht van 12 nov 12:36 stond
+één bron **80 van de 122 s** in beeld zonder één hotspot, omdat de heetste cel
+onder +12 °C bleef. Daarom is er een tweede, gevoelige baan die *relatief*
+kijkt: een cel telt mee als hij 4 °C boven de mediaan zit én zes keer de ruis
+(MAD) van dít frame — en pas als dezelfde cel dat een paar frames achter
+elkaar doet (`persistence.HeatMemory`, ca. 1,5 s). Die aanhoudendheid ís het
+ruisfilter: ruis en reflecties verspringen, een brand blijft op zijn cellen
+staan. De lokale sprong (≥ 6 °C boven de ring) houdt een vlak warm oppervlak
+buiten, en op hoogte bepaalt `geo.flame_cell_cap` hoeveel cellen een puntbron
+mag beslaan. Zo blijft een wegzwakkende bron gemeld zonder dat elke radiator
+een alarm wordt.
+Hete cellen met kleine koude gaten ertussen (rook, één cel net onder de drempel)
 worden samengevoegd, zodat één vlam één hotspot is en niet drie losse
 1-pixel-tracks. Een
 frame met een mediaan buiten -15..70 °C of meer dan 15 % verzadigde pixels
@@ -112,6 +152,7 @@ is. Zonder coördinaten (met uitleg in de waarschuwing en het logboek):
 - GPS-fix zwakker dan 3D (`fix` 0 of 1) — 2D heeft geen bruikbare hoogte;
 - ongeldige dronepositie (0,0 of buiten -90..90 / -180..180);
 - hoogte ontbreekt (geen `alt_msl` of `gps_alt_launch`);
+- heading of 3D-fix ontbreekt;
 - AGL <= 0 (drone niet boven het lanceerpunt);
 - positie te oud: valt `/api/gps` weg (zwakke link), dan komt er na 3 s
   geen locatie meer bij; de leeftijd staat bij `gps` in de telemetrie.
@@ -126,7 +167,10 @@ las 640 °C); dat gebied wordt op 350 °C geklemd en telt gewoon als heet.
 
 Het warmtebeeld gebruikt een vaste kleurenschaal op absolute temperatuur
 (onderkant mee met de omgeving, brandgrens bij 90 °C als harde overgang),
-met een legenda onder het beeld. Geen percentiel-autogain meer: daarmee
+met een legenda onder het beeld. Tussen de omgeving en de brandgrens lopen
+zes kleurstappen (blauw → cyaan → groen → geelgroen → amber), zodat zowel een
+zwakke bron van +7..12 °C als een vlam van 45-60 °C op afstand zichtbaar boven
+het veld staat in plaats van weg te vallen in één lange bleke overgang. Geen percentiel-autogain meer: daarmee
 klipte elke hete pixel op rood en leken 80 °C en 130 °C hetzelfde.
 
 Bij een hotspot toont het dashboard naast de GPS-locatie de grondafstand,
@@ -158,7 +202,7 @@ verbinding, camera-instellingen, linkstatistieken, fouten en elke regel
 die ook in het logboek van de UI staat. Zo is achteraf zonder browser te
 zien wat er gebeurde.
 
-Met `--capture` wordt ook elk ruw frame (768 waarden, ~5 kB per regel) in
+Standaard wordt ook elk ruw frame (768 waarden) in
 het vluchtbestand bewaard. Daarmee hertune je achteraf de drempels op
 echte velddata in plaats van opnieuw te moeten vliegen:
 
@@ -167,7 +211,9 @@ python3 dashboard.py --capture
 python3 -m sauron.replay logs/flight-20261020-101500.jsonl
 ```
 
-`replay` print een tabel van drempel (dT) × min-area tegen het aantal
+`--no-capture` laat frames weg. `replay` bekijkt maximaal de eerste 200 frames
+en simuleert niet de volledige live-tracking of hoogte-afhankelijke detectie.
+Het print een tabel van drempel (dT) × min-area tegen het aantal
 frames met een brand, plus het aantal pixels buiten het geldige
 temperatuurbereik (je dode-pixel-diagnose).
 
@@ -191,7 +237,7 @@ from sauron.pipeline import detect_event
 
 resultaat = detect_event(
     frame_768, drone_lat=52.09, drone_lon=4.31, heading_deg=90.0,
-    gps_alt_now=25.0, gps_alt_launch=10.0,
+    gps_alt_now=25.0, gps_alt_launch=10.0, gps_fix=2,
 )
 print(resultaat["fires"][0]["hotspot_lat"], resultaat["fires"][0]["hotspot_lon"])
 ```

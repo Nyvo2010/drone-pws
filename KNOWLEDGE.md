@@ -1,5 +1,12 @@
 # Bosbrand detectie drone — kennisbank
 
+> Actuele correctie: sinds de laatste codecontrole gebruikt de laptop voor
+> elke vlucht een vaste GPS-lanceerhoogte bij vluchtstart (of de eerste latere
+> verse 3D-fix). De vroegere laagste-mediaanregel hieronder is historisch en
+> wordt niet meer gebruikt. GPS-hoogteverschil meet hoogte boven het
+> lanceerpunt, niet boven wisselend terrein. Standaard pollt de laptop de
+> ESP32; `--ingest-mode post` kiest de alternatieve POST-route.
+
 ## Projectoverzicht
 
 - Projectnaam: Bosbrand detectie drone
@@ -909,8 +916,10 @@ er op het bord staat.
 - De .ino geeft TinyGPS voorrang: is `gps.location.isValid()`, dan gaat
   hardcoded `fix = 3` naar de poster; anders de UBX-`fixType`; anders 0.
 - MLX90640 leest op 62 ms (16 Hz, `MLX90640_16_HZ`). De poster POST hooguit
-  1×/s naar de laptop via UDP-ontdekking op poort 8001 ("SAURON?"); onze server
-  luistert daar niet op — wij pollen, dus dat is geen gemis.
+  1×/s naar de laptop. De laptop luistert op udp/8001 naar "SAURON?" en
+  antwoordt met de ingest-URL (`sauron/discover.py`, gestart in
+  `server.run()`); `fake_drone.py` gebruikt dezelfde route. Zonder die
+  ontvanger moest het laptop-IP in de firmware hardgecodeerd staan.
 - `/status`, `/control` en `/capture` bestaan **niet** in deze build. Alleen de
   stock CameraWebServer heeft die; camera-instellingen op afstand zijn er niet.
 - `sauronBegin()` probeert elke 5 s opnieuw en scant daarbij alle 127
@@ -1033,3 +1042,67 @@ pin is fout. Dat is in het veld te controleren: laat een brand op een
 bekende plek staan, vlieg er 10 m naast en kijk of de 127 m verdwijnt.
 Het logboek noemt nu bij elke nieuwe brand ook de afstand tot de drone,
 zodat zo'n sprong meteen opvalt.
+
+## Meting 12 nov: labvlucht 12:25 (detectie op afstand)
+
+- Bestand `logs/flight-20261112-122556.jsonl` ("Binnen Lab 1"), 92 s, 353 frames.
+- Omgeving 21,1-26,1 C (mediaan ~22 C), één warmtebron bijna continu in beeld.
+- Hoogste meting van de vlucht: **312 C** (t = 32,5 s, één frame). Daarna
+  165, 161, 155 en 148 C toen de drone dichterbij kwam.
+- Zodra de bron op enkele meters stond: 43-66 C, +17..+45 C boven de omgeving,
+  3-9 cellen, core_contrast 0,6-18 C. De +45 lokaal / +60 globaal routes misten
+  dat; 20 s lang (54-81 s) kwam de vlek niet eens in de hotspotlijst.
+- Nieuwe regels: +20 C lokaal met hete kern vanaf 2 cellen, +15 C globale
+  sprong als ondergrens, en een 2-celblob met koude ring telt mee als hotspot.
+  Op dezelfde gelogde data: 86 -> 115 frames met een brand; alle nieuwe op
+  dezelfde bron met core_contrast >= 6,5 (geen vlak passief oppervlak erbij).
+  De vlakke rand van de bron (core_contrast 0,6-3,4) blijft ruis.
+- Let op: in deze vlucht stond `--capture` uit, dus de frames zonder hotspot
+  zijn niet te herbeoordelen. Labtest met `--capture` herhalen.
+
+## Meting 12 nov: labvlucht 12:36 (detectie op afstand, tweede ronde)
+
+- Bestand `logs/flight-20261112-123612.jsonl` ("Binnen Lab 2"), 122 s,
+  475 ingests, één bron die bijna de hele vlucht in beeld blijft (zelfde
+  cellen rond (15-21, 9-17); de heetste cel schuift 5-6 cellen).
+- Omgeving 21,3-25,9 C, meestal ~22 C. Dichtbij 88-156 C, op afstand
+  45-66 C. Hoogtepunt 156 C op t=119 s (vlak bij de sensor).
+- **Blind: 20,4-48,7 s en 57,9-108,7 s** (80 van de 122 s) zonder één
+  hotspot in de lijst: de heetste cel bleef onder ambient + 12 C, dus
+  `find_hotspots` leverde niets en er viel niets te classificeren.
+- Oorzaak is natuurkunde, geen drempel: op afstand vult de vlam een
+  kleiner deel van een pixel en middelt de sensor hem met koude grond.
+  Alleen de drempel verlagen maakt elke radiator/zonnevlek een brand.
+- Nieuwe aanpak (12 nov): (1) gevoelige baan op z-score tegen de MAD van
+  het frame, (2) `persistence.HeatMemory` eist dat dezelfde cel een paar
+  frames warm blijft, (3) lokale sprong blijft geeist zodat een vlak
+  warm oppervlak afvalt, (4) hoogte begrenst hoeveel cellen een puntbron
+  mag beslaan (`geo.flame_cell_cap`).
+- `logs/flight-20261112-123612.jsonl` is opgenomen zonder `--capture`, dus
+  de blinde frames zijn niet te herbeoordelen. Vanaf nu staat capture
+  standaard aan.
+
+## Meting 13 nov: labvlucht 12:29 (nagloeien + hoogtedrempels)
+
+- Bestand `logs/flight-20261113-122909.jsonl` ("Binnen Lab 7"), 48 s, 194
+  ingests, geen GPS-hoogte (`agl_m` null): de drone stond in het lab.
+- Eén bron in het midden van beeld (kolom 18-21, rij 11-16), van begin tot
+  ~10 s voor het einde in beeld. Eerst 60-95 C, na ~7 s zakt hij naar
+  24-30 C bij grond van 21,6-22,2 C (+2..+8 C); de ring is 21,8 C met een
+  ringruis van ~0,6 C (z 3-7).
+- Met de drempels van 12 nov: 12-38 s vrijwel blind (alleen losse frames op
+  13,7/28/32/39 s). Oorzaak: +2..+8 haalt de +6 lokale route niet, de
+  gevoelige baan eist +4 C, en de persist-score van de heetste cel wisselt
+  omdat de vlam tussen 4-6 cellen schuift.
+- Wereldwijd de drempels verlagen werkt niet: op deze vlucht gaf dat 150
+  extra "branden" elders in beeld. Daarom een keep-alive-probe: alleen in
+  een venster van 3 cellen rond een bestaande track de warmste cel meten en
+  tegen zijn eigen ring zetten (+1,5 C en >= 2,5x de ringruis). Op de
+  gelogde frames: 0 gemiste frames in 0-38,2 s, zonder nieuwe meldingen
+  elders.
+- Zonder GPS-hoogte blijven de strenge drempels staan (`Config.for_agl`
+  geeft de configuratie ongewijzigd terug); het nagloeien werkt wel, want
+  dat hangt aan de track en niet aan de hoogte.
+- Hoogtedrempels: van 5 m (streng, +60 C globaal / +45 C lokaal) tot 30 m
+  (los, +12 C / +12 C), lineair. Op hoogte vult een vlam minder dan een cel;
+  dichtbij niet, en daar moet een warm voorwerp geen melding worden.

@@ -37,7 +37,8 @@ Waarom deze drempels (dit is de kern van "geen brand op een steen"):
   verdwijnen daardoor uit het waarschuwingsbeeld.
 """
 
-from dataclasses import dataclass
+import math
+from dataclasses import dataclass, replace
 
 
 @dataclass(frozen=True)
@@ -103,6 +104,12 @@ class Config:
     # een cel en leest hij bijvoorbeeld 115 C bij een veld van 12 C; 200 C
     # als enige uitzondering zou die vlam als ruis wegzetten.
     small_blob_delta_c: float = 60.0
+    # Ook twee cellen tellen mee als ze duidelijk heter zijn dan de ring
+    # eromheen. Vlucht 12 nov ("Binnen Lab 1"): een vlam op enkele meters
+    # stond als 2 cellen van 48 C op grond van 22 C (+26) en kwam niet eens
+    # in de hotspotlijst, omdat alleen 3+ cellen, 200 C of +60 C doorkwamen.
+    # Eén pixel blijft ongewijzigd streng: daar is geen vorm te meten.
+    small_blob_local_delta_c: float = 20.0
     # Kleine gaten tussen hete cellen (rook, één cel net onder de drempel)
     # horen bij dezelfde vlam. Zonder samenvoegen werd één vlam op hoogte
     # drie losse 1-pixel-tracks (15:35: 328/185/79 C op (4,7), (8,7),
@@ -132,6 +139,56 @@ class Config:
     # cellen is er geen structuur te meten en telt de lokale sprong alleen.
     fire_core_contrast_c: float = 6.0
 
+    # -- Laag 1, gevoelige baan: relatief t.o.v. het frame ----------------
+    # Een vlam op grotere afstand zakt naar +6..+12 C boven de grond en
+    # haalt `threshold_above_ambient` (12) dus nooit. Toch is zo'n cel in
+    # DIT beeld een enorme uitschieter: de ruis van een MLX90640-frame is
+    # een paar tienden van een graad. Daarom een tweede, relatieve baan:
+    # een cel telt mee als hij `candidate_delta_c` boven de mediaan zit EN
+    # `candidate_sigma` keer de ruis (MAD) van het frame.
+    candidate_delta_c: float = 4.0
+    candidate_sigma: float = 6.0
+    # Een puntbron is klein. Een groot, gelijkmatig warm vlak (vloer, dak,
+    # asfalt in de zon) is geen vlam, ook al is het aanhoudend warm. Deze
+    # bovengrens geldt alleen voor de gevoelige baan; de gewone baan heeft
+    # zijn eigen kern-contrastregel.
+    candidate_max_area_cells: int = 40
+    # Als de hoogte bekend is, weet je hoe groot een cel op de grond is en
+    # dus hoeveel cellen een brand van `flame_max_m2` kan vullen. Boven die
+    # grens is het warm oppervlak, geen puntbron.
+    flame_max_m2: float = 4.0
+    # Niet meer dan dit aantal zwakke kandidaten per frame: bij een warme
+    # muur blijven er anders tientallen in de lijst staan.
+    persist_max_candidates: int = 4
+
+    # -- Aanhoudendheid: dezelfde cel warm over meerdere frames ----------
+    # Een bron die op dezelfde cellen blijft staan, is geen ruis. Per frame
+    # geldt: score = decay * score + (1 - decay) * opwarmte. Met 4 Hz is
+    # een score van 0,6 na ongeveer 1,5 s bereikt; een flard die verspringt
+    # haalt dat nooit.
+    persist_decay: float = 0.85
+    persist_min_score: float = 0.6
+    # Een aanhoudende bron is pas brand als hij ook LOKAAL boven de grond
+    # eromheen uitkomt: een warme vloer is overal even warm (contrast ~0),
+    # een brand heeft koude grond naast zich. Zonder deze regel zou elke
+    # radiator of laptop in het lab een melding worden.
+    weak_local_delta_c: float = 6.0
+    weak_min_delta_c: float = 6.0
+
+    # -- Laag 2, vierde route: contrast op afstand ----------------------
+    # Vlucht 12 nov 12:25 ("Binnen Lab 1", 92 s, één warmtebron): dichtbij
+    # 312 C, daarna op enkele meters 43-66 C boven een ring van 21-23 C.
+    # Die sprong van +20..+45 C haalde geen enkele route (+45 lokaal is net
+    # te hoog, +60 globaal helemaal), dus stond de bron 20 s lang in beeld
+    # zonder melding. Vanaf 2 cellen met een hete kern is +20 C boven de
+    # grond eromheen genoeg: een vlam, geen passief oppervlak (dat is vlak,
+    # core_contrast 0-3 C).
+    fire_contrast_delta_c: float = 20.0
+    # De vlek moet ook boven de omgeving van het HELE beeld uitkomen, anders
+    # wordt de rand van een koude schaduw (ring kouder dan de mediaan) een
+    # brand. Dit staat los van de brandgrens van +60 C.
+    fire_contrast_min_delta_c: float = 15.0
+
     # -- Laag 2: classificatie (relatief, niet absoluut) ----------------
     # Hoofdregel: de sprong boven de omgeving. Een brand is niet "boven een
     # vaste temperatuur", maar heter dan de grond eromheen. Die sprong is
@@ -149,6 +206,43 @@ class Config:
     # vlam 100 C: sprong 60 C zit precies op de rand).
     fire_min_abs_c: float = 90.0
     fire_min_abs_delta_c: float = 45.0
+
+    # -- Hoogte-afhankelijke drempels ------------------------------------
+    # Dezelfde vlam leest anders op verschillende hoogtes: op 1 m vult hij
+    # de cel (44-105 C sprong, 11 nov) en op afstand vult hij minder dan
+    # een pixel (+6..+12 C, 12 nov). Eén vaste drempel is dus altijd ergens
+    # fout: te hoog op hoogte (brand gemist) of te laag dichtbij (steen,
+    # dakpan of laptop wordt brand).
+    #
+    # Daarom schalen de drempels mee met de AGL: op `agl_scale_low_m` en
+    # lager gelden de strenge waarden hierboven, op `agl_scale_high_m` en
+    # hoger de losse waarden hieronder, daartussen lineair. Zonder AGL
+    # (geen 3D-fix) blijven de strenge waarden staan: dan is er niets te
+    # rekenen en mag een warm voorwerp dichtbij geen brand worden.
+    agl_scale_low_m: float = 5.0
+    agl_scale_high_m: float = 30.0
+    # Op 30 m vult een vlam een fractie van een cel; dit zijn de waarden
+    # die daarbij horen. Ze zijn nooit losser dan de ruis van een frame.
+    fire_delta_high_c: float = 12.0
+    fire_local_delta_high_c: float = 12.0
+    fire_contrast_delta_high_c: float = 8.0
+    fire_local_abs_high_c: float = 30.0
+    small_blob_delta_high_c: float = 15.0
+    small_blob_local_delta_high_c: float = 8.0
+    threshold_above_ambient_high_c: float = 5.0
+
+    # -- Nagloeien: een gemeten brand blijft op dezelfde plek -------------
+    # Labvlucht 13 nov 12:29 ("Binnen Lab 7"): het vuur stond van begin tot
+    # einde in het midden van beeld, maar zakte na ~7 s naar +2..+8 C boven
+    # de grond. Dat haalt geen enkele drempel hierboven, terwijl dezelfde
+    # cel meetbaar heter bleef dan de ring eromheen (z 3-7 t.o.v. de
+    # ringruis). De drempels wereldwijd verlagen maakt elke lauwe plek een
+    # brand; daarom kijkt de keep-alive-probe alleen rond de plek waar al
+    # een actieve track staat. Zodra de track uit beeld is, houdt het
+    # nagloeien op: een oude plek mag geen nieuwe melding opwekken.
+    continue_local_delta_c: float = 1.5
+    continue_local_z: float = 2.5
+    continue_search_px: int = 3
 
     # -- Tijdsconsistentie ---------------------------------------------
     # Aantal metingen (frames) voordat een brand "bevestigd" is. Met 4 Hz
@@ -207,12 +301,54 @@ class Config:
     # oud" in plaats van te gokken.
     max_position_age_s: float = 3.0
 
+    def for_agl(self, agl):
+        """Kopie met drempels die bij deze hoogte horen.
+
+        None (geen 3D-fix) of AGL <= `agl_scale_low_m` geeft de strenge
+        configuratie ongewijzigd terug; daarboven worden alleen de
+        temperatuurdrempels losser, tot `agl_scale_high_m`. De geometrie en
+        alle andere instellingen blijven gelijk.
+        """
+        if agl is None:
+            return self
+        try:
+            hoogte = float(agl)
+        except (TypeError, ValueError):
+            return self
+        if not math.isfinite(hoogte) or hoogte <= self.agl_scale_low_m:
+            return self
+        laag, ver = self.agl_scale_low_m, self.agl_scale_high_m
+        deel = 1.0 if hoogte >= ver else (hoogte - laag) / (ver - laag)
+
+        def tussen(streng, los):
+            return round(streng + (los - streng) * deel, 2)
+
+        return replace(
+            self,
+            threshold_above_ambient=tussen(
+                self.threshold_above_ambient,
+                self.threshold_above_ambient_high_c),
+            fire_delta_c=tussen(self.fire_delta_c,
+                                self.fire_delta_high_c),
+            fire_local_delta_c=tussen(self.fire_local_delta_c,
+                                      self.fire_local_delta_high_c),
+            fire_contrast_delta_c=tussen(self.fire_contrast_delta_c,
+                                         self.fire_contrast_delta_high_c),
+            fire_local_abs_c=tussen(self.fire_local_abs_c,
+                                    self.fire_local_abs_high_c),
+            small_blob_delta_c=tussen(self.small_blob_delta_c,
+                                      self.small_blob_delta_high_c),
+            small_blob_local_delta_c=tussen(
+                self.small_blob_local_delta_c,
+                self.small_blob_local_delta_high_c),
+        )
+
 
 # Eén gedeelde standaardconfiguratie voor het hele programma.
 DEFAULT = Config()
 
 
-def groot_genoeg(area, max_temp, cfg=DEFAULT, ambient=None):
+def groot_genoeg(area, max_temp, cfg=DEFAULT, ambient=None, local_delta=None):
     """Is deze blob een echt voorwerp en geen sensorruis?
 
     Drie aaneengesloten pixels is de normale ondergrens. Daarnaast telt een
@@ -221,11 +357,17 @@ def groot_genoeg(area, max_temp, cfg=DEFAULT, ambient=None):
     bijvoorbeeld 115 C in een veld van 12 C. Die relatieve uitzondering is
     beter dan een vaste 200 C, want een kleine vlam op hoogte haalt die
     200 C niet en zou dan als ruis verdwijnen.
+
+    `local_delta` (sprong boven de ring om de vlek) doet hetzelfde voor twee
+    cellen: op afstand is een vlam kleiner dan de minimale blob, maar de
+    grond naast hem blijft koud. Zonder deze regel kwam zo'n vlek nooit bij
+    de classificatie terecht.
     """
     if area >= cfg.min_area_pixels:
         return True
     if max_temp >= cfg.small_blob_max_c:
         return True
-    if ambient is None:
-        return False
-    return (max_temp - ambient) >= cfg.small_blob_delta_c
+    if ambient is not None and (max_temp - ambient) >= cfg.small_blob_delta_c:
+        return True
+    return bool(local_delta is not None and area >= 2
+                and local_delta >= cfg.small_blob_local_delta_c)

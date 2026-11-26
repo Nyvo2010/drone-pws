@@ -24,6 +24,7 @@ Alleen stdlib, geen numpy: werkt overal en offline.
 import math
 from collections import deque
 
+from . import geo
 from .config import DEFAULT, Config, groot_genoeg
 
 
@@ -155,6 +156,20 @@ def estimate_ambient(matrix):
     return _mediaan(v for rij in matrix for v in rij)
 
 
+def frame_sigma(matrix, ambient=None):
+    """Ruis van dít frame: 1,4826 x MAD rond de mediaan.
+
+    Nodig voor de relatieve filter ("is deze cel een uitschieter in dit
+    beeld?"). De MAD is net als de mediaan ongevoelig voor de brand zelf,
+    en de factor 1,4826 maakt hem bij normale ruis vergelijkbaar met een
+    standaardafwijking. Ondergrens 0,1 C zodat de deling altijd veilig is.
+    """
+    if ambient is None:
+        ambient = estimate_ambient(matrix)
+    afwijking = _mediaan([abs(v - ambient) for rij in matrix for v in rij])
+    return max(0.1, 1.4826 * (afwijking or 0.0))
+
+
 def local_background(matrix, cellen, cfg=DEFAULT):
     """Mediaan en ruis van de ring cellen rond een blob.
 
@@ -226,6 +241,14 @@ def assess_frame(frame, cfg=DEFAULT):
     ruw = validated_values(frame)
     lo, hi = cfg.valid_temp_min_c, cfg.valid_temp_max_c
     problemen = []
+
+    # Tel individuele leesfouten, maar niet een groot aaneengesloten heet
+    # gebied: dat kan een echte bron boven het meetbereik zijn.
+    heet = _grote_hete_regio(ruw, cfg)
+    ongeldig = sum(1 for i, v in enumerate(ruw)
+                   if (v < lo or v > hi) and i not in heet)
+    if ongeldig / len(ruw) > cfg.max_saturated_fraction:
+        problemen.append("te veel ongeldige pixels (%d/%d)" % (ongeldig, len(ruw)))
 
     verzadigd = sum(1 for v in ruw if v >= hi)
     fractie = verzadigd / float(len(ruw))
@@ -314,31 +337,128 @@ def _beschrijf_blob(blob, matrix, cfg=DEFAULT):
     }
 
 
-def find_hotspots(frame, cfg=DEFAULT):
+def continuation_hotspot(matrix, x, y, ambient=None, sigma=None, cfg=DEFAULT):
+    """Warmste cel in een klein venster rond een bekende brand (keep-alive).
+
+    Een brand die al gemeten is, blijft soms net boven zijn eigen grond
+    staan terwijl hij onder alle detectiedrempels zakt (labvlucht 13 nov:
+    +2..+8 C, 40 s lang op dezelfde plek). De drempels wereldwijd verlagen
+    maakt elke lauwe plek een brand; daarom kijkt deze functie alleen rond
+    de plek waar al een track staat en meet die cel tegen zijn eigen ring.
+
+    Retourneert een hotspot-dict (area 1) met `continuation`, `weak` en
+    `persistent` gezet, of None als er geen ring te meten is.
+    """
+    hoogte, breedte = len(matrix), len(matrix[0])
+    straal = max(1, cfg.continue_search_px)
+    beste = None
+    for ny in range(max(0, y - straal), min(hoogte, y + straal + 1)):
+        for nx in range(max(0, x - straal), min(breedte, x + straal + 1)):
+            waarde = matrix[ny][nx]
+            if beste is None or waarde > beste[0]:
+                beste = (waarde, nx, ny)
+    if beste is None:
+        return None
+    waarde, bx, by = beste
+    if ambient is None:
+        ambient = estimate_ambient(matrix)
+    if sigma is None:
+        sigma = frame_sigma(matrix, ambient)
+    info = _beschrijf_blob([(bx, by)], matrix, cfg)
+    if info["local_delta"] is None:
+        return None
+    info["continuation"] = True
+    info["weak"] = True
+    info["persistent"] = True
+    info["z"] = round((waarde - ambient) / sigma, 1)
+    info["frame_sigma"] = round(sigma, 2)
+    return info
+
+
+def find_hotspots(frame, cfg=DEFAULT, persist=None, agl=None):
     """Hoofdfunctie laag 1: frame -> (ambient, threshold, hotspots).
 
     Retourneert een tuple (ambient, threshold, hotspots) waarbij hotspots
     een lijst is van blob-dicts, gesorteerd op max_temp (heetste eerst).
     Lege lijst = geen enkele blob groot genoeg = geen hotspot.
+
+    Twee banen:
+
+    - de gewone baan: cellen boven `ambient + threshold_above_ambient`.
+      Snel en robuust voor alles wat duidelijk boven de omgeving uitkomt.
+    - de gevoelige baan (alleen met `persist`): cellen die volgens
+      `persistence.HeatMemory` al een paar frames aanhoudend warm zijn.
+      Op afstand zakt een vlam naar +6..+12 C en haalt die vaste drempel
+      nooit, terwijl hij in dit beeld nog tien sigma boven de ruis ligt.
+      Aanhoudendheid is hier het ruisfilter: één frame is geen bron.
+
+    `persist` = {celindex: score} uit HeatMemory.observe(). `agl` bepaalt
+    hoeveel cellen een puntbron op deze hoogte mag beslaan (zie
+    geo.flame_cell_cap); zonder hoogte geldt de vaste bovengrens.
+
+    `cfg` hoort bij de hoogte te passen (zie Config.for_agl): op hoogte
+    leest een vlam zwakker en horen de drempels lager te liggen.
     """
     if not isinstance(cfg, Config):
         raise TypeError("cfg moet een Config zijn")
     matrix = to_matrix(sanitize_values(validated_values(frame), cfg))
     ambient = estimate_ambient(matrix)
+    sigma = frame_sigma(matrix, ambient)
     threshold = ambient + cfg.threshold_above_ambient
     mask = threshold_mask(matrix, threshold)
     # Eerst gaten dichten (rook, één cel net onder de drempel), daarna pas
     # blobs tellen. De statistiek blijft over de écht hete cellen gaan.
     hotspots = []
+    sterk_cellen = set()
     for groep in connected_components(_grow_mask(mask, cfg.blob_merge_radius)):
         blob = [(x, y) for x, y in groep if mask[y][x]]
         if not blob:
             continue
         info = _beschrijf_blob(blob, matrix, cfg)
         # Grootte filtert ruis, maar een cel die ver boven de omgeving
-        # uitkomt telt altijd mee (één pixel vlam op hoogte).
-        if groot_genoeg(info["area"], info["max_temp"], cfg, ambient):
+        # uitkomt telt altijd mee (één pixel vlam op hoogte), net als twee
+        # cellen die duidelijk heter zijn dan de grond eromheen.
+        if groot_genoeg(info["area"], info["max_temp"], cfg, ambient,
+                        info["local_delta"]):
+            info["z"] = round((info["max_temp"] - ambient) / sigma, 1)
+            info["frame_sigma"] = round(sigma, 2)
             hotspots.append(info)
+            sterk_cellen.update(y * cfg.width + x for x, y in blob)
+
+    if persist:
+        zwak = aangeraden = None
+        zwak = [[False] * cfg.width for _ in range(cfg.height)]
+        for y in range(cfg.height):
+            for x in range(cfg.width):
+                if persist.get(y * cfg.width + x, 0.0) < cfg.persist_min_score:
+                    continue
+                if matrix[y][x] - ambient < cfg.candidate_delta_c:
+                    continue
+                zwak[y][x] = True
+        grens = geo.flame_cell_cap(agl, cfg)
+        kandidaten = []
+        for groep in connected_components(_grow_mask(zwak,
+                                                    cfg.blob_merge_radius)):
+            blob = [(x, y) for x, y in groep if zwak[y][x]]
+            if not blob:
+                continue
+            # Al door de gewone baan gevonden: niet twee keer melden.
+            if sterk_cellen & {y * cfg.width + x for x, y in blob}:
+                continue
+            info = _beschrijf_blob(blob, matrix, cfg)
+            # Een groot, gelijkmatig warm vlak is geen puntbron.
+            if info["area"] > grens:
+                continue
+            info["weak"] = True
+            info["persistent"] = True
+            info["z"] = round((info["max_temp"] - ambient) / sigma, 1)
+            info["frame_sigma"] = round(sigma, 2)
+            kandidaten.append(info)
+        # Sterkste uitschieter eerst, en niet meer dan een handvol: bij een
+        # warme muur zou de lijst anders vollopen.
+        kandidaten.sort(key=lambda h: h["z"], reverse=True)
+        hotspots.extend(kandidaten[:cfg.persist_max_candidates])
+
     # Heetste eerst: de operator kijkt eerst naar de grootste dreiging.
     hotspots.sort(key=lambda h: h["max_temp"], reverse=True)
     return ambient, threshold, hotspots

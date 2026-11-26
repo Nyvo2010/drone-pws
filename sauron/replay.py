@@ -1,7 +1,8 @@
 """Hertun de drempels op opgenomen veldframes (na de vlucht, offline).
 
 Gebruik:
-    python3 dashboard.py --capture          # vlucht met ruwe frames
+    python3 dashboard.py                    # ruwe frames staan standaard in
+                                            # het vluchtbestand
     python3 -m sauron.replay logs/flight-20261020-101500.jsonl
 
 Waarom: de drempels in config.py zijn startwaarden. Met een gewone
@@ -61,7 +62,8 @@ def main(argv=None):
     frames = load_frames(argv[0])
     if not frames:
         print("geen ruwe frames in dit bestand.")
-        print("start de volgende vlucht met: python3 dashboard.py --capture")
+        print("dit bestand is opgenomen met --no-capture; start de volgende "
+              "vlucht zonder die vlag")
         return 1
 
     buiten = [tel_buiten_bereik(f) for f in frames]

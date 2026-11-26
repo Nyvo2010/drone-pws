@@ -6,8 +6,7 @@ valt zou verdwijnen en later als "nieuwe" brand terugkomen. Deze module
 houdt daarom een track per brand bij:
 
 - **Matchen** gebeurt op wereldcoördinaten (binnen `track_match_radius_m`).
-  Zonder geldige locatie (AGL <= 0) of als de geo-afstand te groot is,
-  valt hij terug op pixelafstand (stabiel bij jitter van de heetste pixel).
+  Alleen zonder geldige locatie valt hij terug op pixelafstand.
 - **Uit beeld** = geen detectie meer, maar pas na `track_lost_after_s`
   gemarkeerd (korte dropout flikkert niet). `last_seen` blijft staan.
 - **Terug in beeld** binnen `track_archive_after_s` hergebruikt dezelfde
@@ -97,8 +96,7 @@ class FireTracker:
             dist = _distance_m(tlat, tlon, dlat, dlon)
             if dist <= self.cfg.track_match_radius_m:
                 return (0, dist)
-            # Geo wijkt te ver af (bijv. heetste pixel verspringt binnen
-            # een grote brand). Probeer hieronder alsnog de pixelafstand.
+            return None
 
         tx, ty = track.det.get("x"), track.det.get("y")
         dx, dy = det.get("x"), det.get("y")
@@ -136,7 +134,10 @@ class FireTracker:
             matched_tracks.add(track_id)
             matched_dets.add(det_index)
             track = self._tracks[track_id]
-            was_lost = track.lost
+            was_lost = (track.lost or
+                        now - track.last_seen > self.cfg.track_lost_after_s)
+            if was_lost and not track.confirmed:
+                track.observations = 0
             track.det = dict(fires[det_index])
             track.last_seen = now
             track.observations += 1
@@ -196,4 +197,3 @@ class FireTracker:
         ]
         tracks.sort(key=lambda f: (not f["active"], -f["last_seen"], f["id"]))
         return tracks
-

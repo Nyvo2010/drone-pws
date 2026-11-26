@@ -12,8 +12,8 @@ Demo (geen hardware):  python3 dashboard.py --demo
 Open daarna: http://localhost:8000
 
 Logging (alles lokaal, niets naar internet):
-- `logs/flight-YYYYMMDD-HHMMSS.jsonl`  elk frame + elke beslissing
-  (met --capture ook de ruwe 768 waarden per frame);
+- `logs/flight-YYYYMMDD-HHMMSS.jsonl`  elk frame + elke beslissing,
+  met de ruwe 768 waarden per frame (--no-capture laat die weg);
 - `logs/dashboard-YYYYMMDD.log`        het verhaal van deze sessie:
   start, verbinding, camera, latentie, fouten, elke UI-logregel;
 - `logs/rgb/*.jpg`                     alleen met --capture-rgb: foto's
@@ -39,7 +39,7 @@ from sauron.sim import make_frame
 LOG = logging.getLogger("sauron.dashboard")
 
 # Vaste demo-positie: 25 m MSL, gelanceerd vanaf 10 m -> AGL 15 m.
-DRONE = {"lat": 52.090000, "lon": 4.310000, "alt_msl": 25.0, "heading_deg": 90.0}
+DRONE = {"lat": 52.090000, "lon": 4.310000, "alt_msl": 25.0, "heading_deg": 90.0, "fix": 2}
 ALT_LANCERING = 10.0
 
 
@@ -413,7 +413,10 @@ def esp32_loop(app, base_url=esp32.DEFAULT_BASE_URL, interval=0.25,
                 # MLX90640). Zonder note_link zei het dashboard "niet
                 # verbonden" en was de GPS onzichtbaar, terwijl /api/gps elk
                 # frame netjes antwoordde.
-                app.note_link(link=link, drone=esp32.gps_velden(gps_nu))
+                gps_velden = esp32.gps_velden(gps_nu)
+                gps_velden["age_s"] = (round(time.monotonic() - gps_tijd, 1)
+                                        if gps_tijd is not None else None)
+                app.note_link(link=link, drone=gps_velden)
                 if app.state.thermal_fault != storing:
                     storing = app.state.thermal_fault
                     st.add_log("warmtecamera: geen beeld (%s)" % storing)
@@ -518,6 +521,8 @@ def main():
     parser.add_argument("--esp-url", default=esp32.DEFAULT_BASE_URL,
                         help="basis-URL van de ESP32 (standaard %s)"
                              % esp32.DEFAULT_BASE_URL)
+    parser.add_argument("--ingest-mode", choices=("poll", "post"), default="poll",
+                        help="bron van warmtebeelden: ESP32 pollen (standaard) of POST ontvangen")
     parser.add_argument("--camera-size", default="480x320",
                         help="cameraresolutie voor de stock CameraWebServer "
                              "(standaard 480x320; 'none' slaat het over)")
@@ -526,10 +531,16 @@ def main():
                              "standaard 10")
     parser.add_argument("--no-camera-setup", action="store_true",
                         help="camera-instellingen niet aanpassen")
-    parser.add_argument("--capture", action="store_true",
-                        help="bewaar ook elk ruw frame in het vluchtbestand, "
-                             "zodat je drempels achteraf kunt hertunen "
-                             "(python3 -m sauron.replay <bestand>)")
+    # Ruwe frames staan STANDAARD in het vluchtbestand. Zonder die frames
+    # kun je achteraf niets hertunen en niet zien wat de sensor echt zag
+    # toen een melding uitbleef (vlucht 12 nov 12:36: 80 s blind, maar de
+    # ruwe waarden waren niet opgenomen). --no-capture houdt de bestanden
+    # klein als je alleen het verhaal wilt.
+    parser.add_argument("--capture", dest="capture", action="store_true",
+                        default=True,
+                        help="ruwe frames opnemen (standaard aan)")
+    parser.add_argument("--no-capture", dest="capture", action="store_false",
+                        help="geen ruwe frames opnemen (kleiner bestand)")
     parser.add_argument("--capture-rgb", type=float, default=0.0, metavar="SEC",
                         help="bewaar elke SEC seconden een RGB-foto in "
                              "<log-dir>/rgb (0 = uit)")
@@ -545,13 +556,15 @@ def main():
              cfg.suspect_delta_c, cfg.confirm_observations)
 
     recorder = FlightRecorder(args.log_dir, capture_frames=args.capture)
-    app = App(recorder=recorder)
+    app = App(recorder=recorder, allow_post_ingest=args.ingest_mode == "post")
     if args.launch_alt is not None:
         app.set_launch_alt(args.launch_alt)
+    elif args.demo:
+        app.set_launch_alt(ALT_LANCERING)
     app.start_watchdog()
     if args.demo:
         threading.Thread(target=demo_loop, args=(app,), daemon=True).start()
-    else:
+    elif args.ingest_mode == "poll":
         threading.Thread(
             target=esp32_loop,
             args=(app, args.esp_url, args.interval,
@@ -559,7 +572,11 @@ def main():
                   not args.no_camera_setup, args.capture_rgb),
             daemon=True).start()
     if args.capture:
-        app.state.add_log("capture aan: ruwe frames worden opgenomen")
+        app.state.add_log("ruwe frames worden opgenomen "
+                          "(--no-capture laat ze weg)")
+    else:
+        app.state.add_log("capture uit: geen ruwe frames in het "
+                          "vluchtbestand")
     if args.capture_rgb:
         app.state.add_log("RGB-foto's elke %.0f s naar %s/rgb"
                           % (args.capture_rgb, args.log_dir))

@@ -709,6 +709,13 @@
                autocomplete="off" placeholder="bijv. ochtendvlucht noord">
       </label>
 
+      <label class="start-field">
+        <span>brandlocatie voor testvlucht (optioneel)</span>
+        <input id="fire-reference" type="text" autocomplete="off"
+               placeholder="bijv. 51.909771, 5.827337" aria-describedby="fire-reference-error">
+      </label>
+      <p id="fire-reference-error" role="alert" hidden></p>
+
       <button class="btn btn-start" id="start-flight" type="button">[start vlucht]</button>
     </section>
 
@@ -836,18 +843,28 @@
   // onderste drie punten schuiven mee met de omgeving (winterveld of
   // zomerveld), de bovenste drie staan vast en de brandgrens (90 C) is
   // een harde overgang amber -> rood.
+  // Kleurstappen onder de brandgrens: op afstand zakt een vlam naar +6..12 C
+  // boven de grond (vlucht 12 nov 12:36: één bron, 80 s lang onder de
+  // hotspotdrempel). Zo'n bron moet in het beeld te ZIEN zijn, anders is er
+  // niets te controleren. Daarom vier fijne stappen net boven de omgeving
+  // (blauw -> cyaan -> groen) en pas daarna de vlamkleuren. De brandgrens
+  // blijft een harde overgang: amber vanaf 90 C, rood daarboven.
   const KLEUR_PUNTEN = [
     [-4, [12, 32, 96]],      // koud t.o.v. omgeving
-    [8, [36, 120, 200]],
-    [30, [120, 205, 205]],
-    [90, [255, 205, 60]],    // tot de brandgrens: amber
-    [160, [230, 50, 25]],    // boven de grens: rood
+    [3, [30, 105, 190]],
+    [7, [55, 175, 215]],     // net warm: cyaan
+    [12, [120, 215, 165]],   // zwakke bron op afstand: groen
+    [22, [195, 225, 100]],   // vlam op afstand: geelgroen
+    [45, [245, 205, 70]],
+    [90, [255, 140, 45]],    // brandgrens: amber
+    [160, [225, 45, 20]],    // boven de grens: rood
     [300, [255, 245, 235]],  // verzadigd heet: wit
   ];
 
   function schaalStops(ambient) {
     const amb = Number.isFinite(ambient) ? ambient : 20;
-    const temps = [amb - 4, amb + 8, amb + 30, 90, 160, 300];
+    const temps = [amb - 4, amb + 3, amb + 7, amb + 12, amb + 22, amb + 45,
+                   90, 160, 300];
     // Op een heel warm veld kunnen de punten kruisen; altijd oplopend houden.
     for (let i = 1; i < temps.length; i++) {
       if (temps[i] <= temps[i - 1]) temps[i] = temps[i - 1] + 1;
@@ -1353,17 +1370,35 @@
 
   async function startFlight() {
     const input = $("flight-name");
+    const reference = $("fire-reference");
+    const error = $("fire-reference-error");
     const knop = $("start-flight");
     const naam = input.value.trim();
+    const coordinates = reference.value.trim();
+    error.hidden = true;
+    reference.removeAttribute("aria-invalid");
+    if (coordinates) {
+      const parts = coordinates.split(",").map(s => s.trim());
+      const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+      if (parts.length !== 2 || !parts.every(s => decimal.test(s)) ||
+          Math.abs(Number(parts[0])) > 90 || Math.abs(Number(parts[1])) > 180) {
+        error.textContent = "Vul geldige coördinaten in: breedtegraad, lengtegraad (bijv. 51.909771, 5.827337).";
+        error.hidden = false;
+        reference.setAttribute("aria-invalid", "true");
+        reference.focus();
+        return;
+      }
+    }
     knop.disabled = true;
     try {
       const response = await fetch("/api/start-flight", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: naam }),
+        body: JSON.stringify({ name: naam, reference_fire: coordinates }),
       });
       if (!response.ok) throw new Error("HTTP " + response.status);
       input.value = "";
+      reference.value = "";
       resetFlightUi();
       await tick();
       requestAnimationFrame(layoutCameras);
@@ -1387,6 +1422,9 @@
   }
 
   $("start-flight").addEventListener("click", startFlight);
+  $("fire-reference").addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") startFlight();
+  });
   $("stop-flight").addEventListener("click", stopFlight);
   $("reset-altitude").addEventListener("click", async () => {
     const knop = $("reset-altitude");
@@ -1585,6 +1623,10 @@
         const reasonDefs = [
           ["sprong boven omgeving", "sprong_boven_omgeving"],
           ["heet in absolute zin", "absoluut_heet"],
+          ["heter dan de grond ernaast", "lokale_sprong"],
+          ["contrast op afstand", "lokale_contrast"],
+          ["aanhoudend op dezelfde plek", "aanhoudend"],
+          ["nog warm op dezelfde plek", "nagloeien"],
           ["geen sensorruis", "geen_ruis"],
         ];
         const reasonBox = el("div", "reasons");

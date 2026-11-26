@@ -23,13 +23,17 @@ VERBINDER = b"SAURON"  # wat de ESP32 stuurt (elk bericht met dit voorvoegsel)
 class Ontvanger:
     """Luistert op UDP 8001 en antwoordt de ESP32 met de ingest-URL."""
 
-    def __init__(self, url, poort=POORT):
+    def __init__(self, url, poort=POORT, on_zoeker=None):
         self.url = url           # bv http://192.168.4.2:8000/api/ingest
         self.poort = poort
+        # Optionele callback(ip, url): de dashboard kan zo in het logboek
+        # zetten dat de ESP32 hem gevonden heeft. Alleen bij een nieuwe
+        # zoeker, niet bij elke herhaling (de firmware vraagt 1×/s).
+        self.on_zoeker = on_zoeker
         self._sock = None
         self._thread = None
         self._stop = threading.Event()
-        self._laatste_zoeker = None   # (ip, tijd) van de laatste zoeker
+        self._laatste_zoeker = None   # ip van de laatste zoeker
 
     def start(self):
         """Start de luisterthread; stilletjes als de poort al bezet is.
@@ -62,11 +66,19 @@ class Ontvanger:
                 break
             if not data or not data.startswith(VERBINDER):
                 continue
-            self._laatste_zoeker = afzender[0]
+            zoeker = afzender[0]
+            nieuw = zoeker != self._laatste_zoeker
+            self._laatste_zoeker = zoeker
             try:
                 self._sock.sendto(self.url.encode("utf-8"), afzender)
             except OSError:
                 pass
+            if nieuw and self.on_zoeker is not None:
+                # Een kapotte callback mag de ontvanger nooit laten stoppen.
+                try:
+                    self.on_zoeker(zoeker, self.url)
+                except Exception:
+                    pass
 
     @property
     def laatste_zoeker(self):
