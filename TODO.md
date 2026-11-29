@@ -6,13 +6,14 @@
 - [x] Laag 2: classificatie mogelijke bosbrand (delta-T, absolute temp, score)
 - [x] Locatie: AGL = GPS(nu) - GPS(lancering) + pixel -> lat/lon (camera recht omlaag)
 - [x] NMEA-parsing (GGA/RMC) + poortdetectie-hulp
-- [x] Demo + 26 tests (alleen stdlib, offline)
+- [x] Demo + 63 tests (alleen stdlib, offline)
 - [x] Gedeelde staat (`sauron/state.py`) als enige aanspreekpunt
 - [x] Autonomie-stub (`sauron/autonomy.py`, uit; naad ligt klaar voor later)
 - [x] Localhost-dashboard (`dashboard.py` + `web/index.html`): live RGB + thermal
       + GPS + branden + logs; batterij/modus als placeholders
-- [x] POST /api/ingest als naad voor ESP32-gateway (FP frame + FC GPS via UART4, alles over WiFi)
-- [x] FC-status velden (fix, sats, hdop) in State + /api/state
+- [x] Pollingnaad voor ESP32-gateway (`/api/data` + `/api/gps`, alles over WiFi)
+- [x] GPS-status en nauwkeurigheid (fix, sats, hAcc/vAcc/sAcc/headAcc/pDOP)
+      in State + `/api/state`
 - [x] Brand-tracking: stabiele ID's, laatste meting, uit/terug in beeld zonder duplicaten
 - [x] Vluchtlogging: JSONL per vlucht, alle logs + brandinfo, /api/flights download
 - [x] Header: Sauron, verbonden ja/nee, nieuwe-vlucht-knop die alles reset
@@ -61,7 +62,8 @@
 - [x] Ruwe frames standaard in het vluchtbestand (`--no-capture` laat ze weg):
       zonder frames kun je een gemiste melding achteraf niet terugkijken
 - [x] Dode pixels / I2C-uitschieters filteren (-20..600 C -> mediaan), ook voor het canvas
-- [x] Locatie alleen bij fix >= 2, geldige positie en bekende hoogte (anders brand zonder coördinaten)
+- [x] Locatie alleen bij UBX-fix 3/4, geldige positie, bekende hoogte, hAcc <= 10 m
+      en heading-onzekerheid <= 30 graden (anders brand zonder coördinaten)
 - [x] Ingest tolerant voor het firmware-contract + afgewezen POSTs in het logboek
 - [x] Ruwe frames opnemen (`--capture`) + offline replay om drempels te hertunen
 - [x] Realistische drempels: brand = 90 C EN +45 C boven omgeving; steen/asfalt
@@ -72,7 +74,7 @@
       uitschieters blijven "verdacht"
 - [x] Lokale logging: `logs/dashboard-YYYYMMDD.log` (alle regels, camera, link,
       fouten, excepthooks) + JSONL met `seq`, `frame_time`, `link` en `esp32`-meta
-- [x] Keep-alive naar de ESP32, camera-opzet (480x320/kwaliteit 10), backoff en
+- [x] Keep-alive naar de ESP32, camera-opzet (480x320/kwaliteit 4), backoff en
       diagnose bij wegvallen
 - [x] Dashboard tekent alleen nieuwe frames (seq) en toont de leeftijd van het beeld
 - [x] `nmea`-veld in /api/ingest wordt nu echt geparseerd (was stil genegeerd)
@@ -89,6 +91,14 @@
       en expliciete grove vlamtemperatuur-bandbreedte naast GPS-locatie
 - [x] Zelftest meet elk signaal apart: latentie (mediaan/p95/max), warmtebeeld,
       GPS-bytes per seconde, stream-fps/kB/s en RSSI
+- [x] GPS-snelheid: verse UBX NAV-PVT-grondsnelheid met 0,01 m/s-resolutie
+      doorgeven, loggen en groot naast de AGL-hoogte tonen (ook in km/h)
+- [x] Firmware + dashboard schema 2: UBX `hAcc`/`vAcc`/`sAcc`/`headAcc` en
+      pDOP end-to-end; geen hotspotcoördinaten bij >10 m onzekerheid
+- [x] Eén productiepad: laptop pollt `/api/data` + `/api/gps`; oude
+      UDP/HTTP-push standaard uit en geïntegreerde firmware is bron van waarheid
+- [ ] 30 fps valideren voor de adaptieve RGB-stream over drone-WiFi.
+      Log de werkelijk ontvangen JPEG-afmetingen en fps naast `/api/status`.
 - [ ] Bord herstart herhaaldelijk (uptime springt terug naar 0, AP verdwijnt,
       thermal per boot ok/`mlx90640_initialization_error`): eigen 5V-voeding of
       dikke BEC voor ESP32 + camera's, gemeenschappelijke GND
@@ -97,28 +107,31 @@
       (0 checksumfouten bij 57600)
 - [ ] Pollfrequentie niet verhogen: 8 Hz op /api/data legde de webserver van
       de ESP32 plat en daarna verdween de AP (zie KNOWLEDGE.md, 11 nov)
-- [ ] Firmware (github.com/CasperBoi14/CameraWebServer_integrated):
+- [x] Firmware (github.com/CasperBoi14/CameraWebServer_integrated):
       `streamHandler` is een `while(true)` zonder client-check en stopt alleen
       bij een send-fout of als één frame >= 150 ms kost; poort 80 en 81 delen
       één `httpd_config_t` met `lru_purge_enable = true` en het IDF-default
       `max_open_sockets = 7`. Voorstel: socket-check + tijdslimiet,
       `lru_purge_enable = false`, `max_open_sockets = 3`
-- [ ] Firmware: `sauronBegin()` scant elke 5 s alle 127 I2C-adressen met
-      `Wire.setTimeOut(100)` (ca. 13 s blokkade per ronde) — dat verklaart een
-      deel van de stiltes op `/api/data` zolang de MLX90640 niet gevonden wordt
-- [ ] Firmware: GPS-UART leegmaken buiten `loop()`/de I2C-read om (eigen taak
-      of `setRxBufferSize(1024)`), en GPS-RX van GPIO45 af (strapping-pin)
+- [x] Firmware: geen volledige I2C-scan meer; alleen MLX90640-adres 0x33 met
+      20 ms timeout, zodat sensorherstel de GPS-UART niet seconden blokkeert
+- [x] Firmware: GPS-UART vóór de I2C-read leegmaken en RX-buffer naar 2048 bytes
+- [ ] GPS-RX fysiek van GPIO45 (strapping-pin) naar een vrij, bereikbaar GPIO
+      verplaatsen; daarna alleen `GPS_RX_GPIO` in `board_config.h` aanpassen
+- [ ] Echte FC-yaw/kompasheading aanleveren voor hotspotcoördinaten tijdens
+      hover; GPS `headMot` is alleen bewegingsrichting en wordt <0,5 m/s geweigerd
 - [ ] Seriële poort bepalen zodra FC is aangesloten (`gps_nmea.list_candidate_ports`)
-- [ ] ESP32 JSON-formaat + GPS-forwarding afstemmen met teamgenoot (768 floats, rij-majeur, FC via UART4)
+- [x] ESP32 JSON-formaat + GPS-forwarding geïntegreerd (schema 2, 768 floats,
+      rij-majeur, GPS via ESP32-UART)
 
 ## Veldtest-checklist (morgen)
 
 - [ ] Laptop verbinden met WiFi-AP `BosbrandDrone` (192.168.4.1)
 - [ ] `python3 dashboard.py` starten; LAN-IP uit de startup-regel noteren
-- [ ] ESP32 laten POSTen naar `http://<laptop-ip>:8000/api/ingest`
+- [ ] Controleren dat het dashboard `/api/data` (4 Hz) en `/api/gps` (1 Hz) pollt
 - [ ] Header op `verbonden` controleren (niet verbonden = geen frames meer)
 - [ ] RGB-stream `http://192.168.4.1:81/stream` in het dashboard controleren
-- [ ] GPS-fix/sats/hdop en AGL 5-30 m controleren
+- [ ] GPS-fix/sats/hAcc/pDOP en AGL 5-30 m controleren
 - [ ] Oriëntatie-check: verwarm één hoek van het beeld, hotspot moet in diezelfde hoek staan
       (90 graden gedraaid gemonteerd = alle coördinaten 90 graden fout)
 - [ ] Dode-pixel-check: `replay` op een leeg veld, "buiten bereik" moet 0-2 zijn
@@ -128,9 +141,8 @@
 - [ ] Na de test `logs/flight-*.jsonl` controleren op logs en brandinfo
 - [ ] Drempels en FOV noteren die in het veld echt werken
 
-## Buiten onze scope (teamgenoot)
+## Buiten de software-scope
 
-- [ ] ESP32-firmware (MLX90640 + OV3660 uitlezen, WiFi-AP, POST naar /api/ingest)
 - [ ] Vluchtbesturing / autonoom vliegen
 - [ ] Kaartweergave (Leaflet); het dashboard zelf is onze scope
 

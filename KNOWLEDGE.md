@@ -17,7 +17,7 @@
 
 ## Doelstellingen
 
-1. RGB-beelden vastleggen met een OV3660-camera
+1. RGB-beelden vastleggen met een OmniVision-camera
 2. Thermische beelden vastleggen met een MLX90640
 3. Beide beelden combineren in één overlay
 4. Hotspots detecteren
@@ -117,7 +117,7 @@
 
 ### RGB-camera
 
-- Model: OV3660
+- Model op het geteste bord: OV5640 (sensor-PID `0x5640`)
 - Functie: RGB-videobeelden en JPEG-stream
 - Geintegreerd op het ESP32-bord
 
@@ -226,7 +226,7 @@ WiFi.softAP(
 
 ### ESP32-taken
 
-1. OV3660 uitlezen
+1. RGB-camera uitlezen
 2. MLX90640 uitlezen
 3. WiFi-host aanmaken
 4. CameraWebServer draaien
@@ -493,7 +493,8 @@ Dus:
 - Dashboard: `python3 dashboard.py [--demo]` -> http://localhost:8000 (één HTML-bestand,
   geen framework, offline). Live RGB-img (ESP32-stream), thermal-canvas (32x24),
   drone-GPS + hotspot-tabel + logboek; batterij/modus zijn placeholders.
-- Naad voor teamgenoot: POST /api/ingest {frame (768), drone, gps_alt_launch}.
+- Productiepad: laptop pollt ESP32 `/api/data` (frame) en `/api/gps`
+  (schema 2). POST `/api/ingest` blijft alleen voor tests/compatibiliteit.
 - Naad voor later autonoom vliegen: State (lezen) -> autonomy.suggest_action (stub, uit).
   Besturing stuurt nooit hardware aan; commando's lopen via de FC-link.
 - Dashboard-UI: donker canvas, één mono-font, 1px hairline-panelen, 4px radius
@@ -547,9 +548,10 @@ Dus:
   1000+. Zonder klep wordt zo'n cel een brand met coördinaten, en schaalt
   het canvas op 1200 C (rest van het veld lijkt ijs). Getest: 3 naast
   elkaar liggende kapotte cellen gaven eerst een brand, nu niets.
-- Locatie is een voorrecht: alleen bij `fix >= 2` (3D), een geldige
-  dronepositie (niet 0,0 / binnen -90..90 en -180..180) en bekende
-  hoogte. Anders: brand wel melden, coördinaten None + uitleg in
+- Locatie is een voorrecht: alleen bij ruwe UBX-fix 3 of 4 (3D), hAcc <=
+  10 m, heading-onzekerheid <= 30°, een geldige dronepositie (niet 0,0 /
+  binnen -90..90 en -180..180) en bekende hoogte. Anders: brand wel
+  melden, coördinaten None + uitleg in
   `location_warning` en het logboek. Een kapot GPS-pakket mag nooit de
   hele frame kosten.
 - Ingest is tolerant voor de firmware van de teamgenoot: aliassen
@@ -573,13 +575,12 @@ pollen, anders blijft het thermische canvas leeg.
   dode pixels zijn JSON-null. Zonder vers frame (< 1 s) geeft het bord
   `{"frame":null,"thermal_available":false}` — zónder `drone`-blok.
   `drone` verschijnt alleen bij een geldige positie.
-- `:80/api/gps` — `{"data_seen","location_valid","lat","lon","alt_msl",
-  "heading_deg","speed_mps","fix","sats","hdop"}`, met nulls zonder fix.
+- `:80/api/gps` — schema 2 met positie, snelheid, ruwe UBX-fix,
+  hAcc/vAcc/sAcc/headAcc, pDOP, heading-bron en leeftijd.
 - `:80/api/status` — wifi/camera/thermal/gps/stream-tellers.
 - `:80/capture` — één JPEG; `:81/stream` — MJPEG met Content-Length per frame.
-- **fixType is UBX NAV-PVT** (3 = 3D, 2 = 2D), niet de NMEA-schaal van het
-  dashboard. `esp32.normaliseer_fix()` rekent om; anders zou een 2D-fix
-  als 3D doorgaan en met een verzonnen AGL coördinaten geven.
+- **fixType blijft UBX NAV-PVT** van firmware tot dashboard en logboek:
+  3 = 3D, 2 = 2D. Er is in schema 2 geen verborgen herschaling meer.
 - `sauronSetLaunchMsl()` wordt nooit aangeroepen, dus `gps_alt_launch` komt
   nooit mee. De laptop zet de eerste bruikbare GPS-hoogte als lanceerpunt
   (of `--launch-alt` voor een exacte AGL).
@@ -625,14 +626,13 @@ alles goed wat warmer is dan een schaduwplek.
   poll-lus heeft een vaste cadans, vraagt een half antwoord meteen
   opnieuw, heeft backoff tot 2 s en logt bij 3 missers de echte oorzaak
   via `esp32.diagnose` (timeout / weigert / hangt).
-- Camera: bij de stock CameraWebServer worden 480x320 en kwaliteit 10
+- Camera: bij de stock CameraWebServer worden 480x320 en kwaliteit 4
   automatisch gezet en teruggelezen (`--camera-size`, `--camera-quality`,
   `--no-camera-setup`). De eigen firmware heeft geen `/status` of
   `/control`; dat wordt één keer gelogd en overgeslagen.
-- Bug gevonden en gerepareerd: het veld `nmea` in `/api/ingest` werd nooit
-  geparseerd, waardoor de gedocumenteerde GPS-route via de firmware dood
-  was. Nu vult `gps_nmea.parse_nmea_block` lat/lon/hoogte/fix/sats/hdop/
-  koers aan; GGA-kwaliteit 1 wordt dashboardschaal 2 (3D).
+- Legacy `nmea` in `/api/ingest` wordt nog geparseerd, maar GGA/RMC meldt
+  geen meter-nauwkeurigheid en heading-onzekerheid. Het levert daarom wel
+  telemetrie, maar bewust geen hotspotcoördinaten.
 - Starten (vanaf de repo-root): `python3 dashboard.py` (echt, pollt
   `http://192.168.4.1`), `python3 dashboard.py --demo` (zonder hardware),
   `python3 selftest.py` (keten + bord controleren).
@@ -899,8 +899,15 @@ er op het bord staat.
   een send-fout of als één frame `>= STREAM_SEND_SLOW_US` (150 ms) kost; dan
   `return ESP_FAIL` en sluit de firmware de verbinding zelf. De eigen pagina
   herverbindt met 100 → 500 ms backoff.
-- De stream is vast QQVGA (160x120), JPEG-kwaliteit 40, `CAMERA_GRAB_LATEST`,
-  `fb_count=2`, ~19 fps. Resolutie/kwaliteit op afstand instellen kan niet.
+- De oude stream gebruikte QQVGA (160x120) met JPEG-kwaliteit 40.
+  De geïntegreerde firmware start op VGA (640x480) met PSRAM of HVGA
+  (480x320) zonder PSRAM. De stream past de JPEG-compressie aan op
+  basis van de verzendsnelheid en kan bij aanhoudende vertraging de
+  resolutie verlagen tot QVGA (320x240). `/api/status` toont onder meer
+  frameafmetingen, JPEG-kwaliteit en de ingestelde 30-fps-doelwaarde.
+  Meet de werkelijke fps over drone-WiFi.
+  Lees de sensor-PID uit voordat je de timing wijzigt. De OV5640 op dit bord
+  leverde een frame om de 45 ms met de standaardinstellingen van de driver.
 - `/api/data` = `sauronLaatsteJson()`, alleen als het frame `< 1000 ms` oud is;
   anders de letterlijke string `{"frame":null,"thermal_available":false}` —
   **zonder** `drone`-blok. GPS komt dus nooit via `/api/data` als de MLX90640
@@ -920,12 +927,14 @@ er op het bord staat.
   antwoordt met de ingest-URL (`sauron/discover.py`, gestart in
   `server.run()`); `fake_drone.py` gebruikt dezelfde route. Zonder die
   ontvanger moest het laptop-IP in de firmware hardgecodeerd staan.
+- De .ino geeft verse UBX NAV-PVT voorrang. Een actuele 2D/ongeldige UBX-fix
+  mag niet door een NMEA-cache tot 3D worden opgewaardeerd.
+- MLX90640 leest op 62 ms (16 Hz, `MLX90640_16_HZ`). De productieverbinding
+  is uitsluitend laptop-polling; UDP-ontdekking/HTTP-push staat standaard uit.
 - `/status`, `/control` en `/capture` bestaan **niet** in deze build. Alleen de
   stock CameraWebServer heeft die; camera-instellingen op afstand zijn er niet.
-- `sauronBegin()` probeert elke 5 s opnieuw en scant daarbij alle 127
-  I2C-adressen met `Wire.setTimeOut(100)` — ca. 13 s blokkade per ronde. Dat
-  verklaart een deel van de stiltes op `/api/data` zolang de MLX90640 niet
-  gevonden wordt.
+- `sauronBegin()` probeert elke 5 s opnieuw, maar test alleen adres 0x33 met
+  20 ms timeout. De oude scan van alle 126 adressen blokkeerde de GPS-UART.
 - De ingebouwde pagina op `/` zet zelf ook `:81/stream` op. Wie die pagina in
   een andere tab open heeft, bezet het enige stream-slot.
 
@@ -1106,3 +1115,36 @@ zodat zo'n sprong meteen opvalt.
 - Hoogtedrempels: van 5 m (streng, +60 C globaal / +45 C lokaal) tot 30 m
   (los, +12 C / +12 C), lineair. Op hoogte vult een vlam minder dan een cel;
   dichtbij niet, en daar moet een warm voorwerp geen melding worden.
+## GPS-snelheid (29 nov 2026)
+
+- Gebruik bij voorkeur `gSpeed` uit één vers UBX NAV-PVT-pakket. Dit is de
+  coherente grondsnelheid van de GNSS-navigatieoplossing met mm/s-resolutie;
+  snelheid opnieuw uit opeenvolgende afgeronde posities berekenen voegt ruis toe.
+- De firmware publiceert `speed_mps` met twee decimalen. De laptop bewaart het
+  veld ongewijzigd in `State`, `/api/state` en het JSONL-vluchtbestand.
+- De NMEA/TinyGPS-fallback mag alleen een snelheid publiceren als juist het
+  speed-veld maximaal 2 s oud is. Een verse GGA-positie maakt een oude
+  RMC-snelheid niet opnieuw geldig.
+- Het hoofddashboard toont de actuele snelheid groot naast AGL, in m/s en km/h.
+
+## Geïntegreerd GPS-contract schema 2 (29 nov 2026)
+
+- UBX NAV-PVT offsets: `hMSL=36`, `hAcc=40`, `vAcc=44`, `gSpeed=60`,
+  `headMot=64`, `sAcc=68`, `headAcc=72`, `pDOP=76`. Offset 76 is dus niet
+  HDOP; de oude firmware labelde pDOP ten onrechte als HDOP.
+- `fixType=2` is 2D en onvoldoende voor hoogte/geolocatie; alleen
+  `gnssFixOK && fixType>=3` is een geldige 3D-positie.
+- `/api/gps` publiceert schema 2 met `h_acc_m`, `v_acc_m`,
+  `speed_acc_mps`, `heading_acc_deg`, `pdop`, `heading_source` en `age_ms`.
+- Laptop en vluchtlog bewaren dezelfde velden. Bij `h_acc_m > 10` wordt de
+  brand gemeld, maar zonder hotspotcoördinaten.
+- NAV-PVT `headMot` is koers over de grond, niet de neus/yaw van de drone.
+  Onder 0,5 m/s wordt hij niet gepubliceerd; tijdens hover is echte FC-yaw
+  nodig voordat betrouwbare hotspotcoördinaten mogelijk zijn.
+- De firmware levert ruwe MLX90640-volgorde (`SAURON_MIRROR_X/Y=0`). De
+  historische verticale flip gebeurt één keer op de laptop vóór detectie,
+  weergave en geolocatie.
+- Arduino CLI 3.3.12 bouwt de geïntegreerde sketch succesvol als
+  `esp32:esp32:esp32s3:PSRAM=opi,PartitionScheme=huge_app` met `--jobs 1`.
+  De map heet `integrated`, dus `integrated.ino` is de verplichte entrytab;
+  die include de implementatie uit `CameraWebServer_integrated.ino` één keer.

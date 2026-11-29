@@ -2,7 +2,7 @@
 
 Eén plek voor nep-data, zodat main_demo, dashboard en tests nooit elk hun
 eigen generator hebben (niet overbodig). Nooit gebruiken in productie:
-echte frames komen straks via POST /api/ingest van de ESP32-forwarder.
+echte frames komen via polling van /api/data op de ESP32-gateway.
 """
 
 import math

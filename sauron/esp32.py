@@ -23,13 +23,14 @@ CameraWebServer_integrated.ino + sauron_poster.h) serveert alles als GET:
                                   een geldige positie. Is het frame > 1000 ms
                                   oud, dan letterlijk {"frame":null,
                                   "thermal_available":false} — zónder drone
-  :80/api/gps                     {"data_seen","location_valid","lat","lon",
-                                  "alt_msl","heading_deg","speed_mps","fix",
-                                  "sats","hdop"}; niets vers na 2 s -> fix -1
+  :80/api/gps                     schema 2: positie, snelheid, ruwe UBX-fix,
+                                  hAcc/vAcc/sAcc/headAcc, pDOP, bron en leeftijd;
+                                  niets vers na 2 s -> fix -1
   :80/api/status                  wifi/camera/thermal/gps/stream; fix_type en
                                   satellites zijn de ruwe NAV-PVT-waarden,
                                   location_valid = gnssFixOK-bit
-  :81/stream                      MJPEG (vast QQVGA, kwaliteit 40); één
+  :81/stream                      MJPEG (adaptieve resolutie en compressie,
+                                  doel 30 FPS); één
                                   client tegelijk, daarna weigert het bord
 
 De stock-endpoints van de Espressif CameraWebServer (/status, /control,
@@ -458,6 +459,13 @@ def spiegel_frame_x(frame, width=32, height=24):
             for waarde in reversed(frame[rij * width:(rij + 1) * width])]
 
 
+def spiegel_frame_y(frame, width=32, height=24):
+    """Spiegel een plat frame verticaal: rij y wordt height-1-y."""
+    return [waarde
+            for rij in reversed(range(height))
+            for waarde in frame[rij * width:(rij + 1) * width]]
+
+
 def gps_aanvullen(gps_data, status_gps):
     """Vul sats/fix aan uit /api/status als /api/gps ze niet kent.
 
@@ -501,17 +509,21 @@ def gps_aanvullen(gps_data, status_gps):
         status_sats = getal(status_gps.get("satellites"))
         if status_sats is not None and status_sats >= 0:
             uit["sats"] = status_sats
+    if status_gps.get("location_valid") is True:
+        for sleutel in ("h_acc_m", "v_acc_m", "pdop", "age_ms"):
+            if uit.get(sleutel) is None and status_gps.get(sleutel) is not None:
+                uit[sleutel] = status_gps[sleutel]
     return uit
 
 
-def gps_velden(gps_data, normaliseer=True):
+def gps_velden(gps_data, normaliseer=False):
     """GPS-JSON (/api/gps) -> drone-velden, tolerant voor strings en nulls.
 
     Ook bruikbaar zónder warmtebeeld: als de MLX90640 niets levert, wil het
-    dashboard tóch positie, fix en satellieten kunnen tonen. `normaliseer`
-    staat uit in parse_data, want daar wordt pas genormaliseerd nadat het
-    `drone`-blok uit /api/data eroverheen is gelegd (twee keer omrekenen
-    zou een UBX 3D-fix als 2D wegzetten).
+    dashboard tóch positie, fix en satellieten kunnen tonen. Schema 2 houdt
+    de ruwe UBX-fixType aan (`3` = 3D), zodat firmware, state, UI en logboek
+    overal dezelfde schaal gebruiken. `normaliseer=True` bestaat alleen nog
+    voor oude callers die expliciet de historische dashboardschaal vragen.
     """
     velden = {}
     if not isinstance(gps_data, dict):
@@ -525,8 +537,19 @@ def gps_velden(gps_data, normaliseer=True):
         if waarde is None:
             continue
         velden[sleutel] = waarde
-    if normaliseer and "fix" in velden:
-        velden["fix"] = normaliseer_fix(velden["fix"])
+    if "age_s" not in velden and "age_ms" in velden:
+        try:
+            velden["age_s"] = float(velden["age_ms"]) / 1000.0
+        except (TypeError, ValueError):
+            pass
+    if "fix" in velden:
+        if normaliseer:
+            velden["fix"] = normaliseer_fix(velden["fix"])
+        else:
+            try:
+                velden["fix"] = max(0, int(velden["fix"]))
+            except (TypeError, ValueError):
+                pass
     return velden
 
 
@@ -591,7 +614,7 @@ def parse_data(data, gps_data=None, verwacht=None):
     body = {"frame": cellen}
 
     # Positie: de firmware zet `drone` in /api/data zodra er een 3D-fix is;
-    # /api/gps geeft altijd lat/lon (met nulls) plus fix/sats/hdop. Beide
+    # /api/gps geeft altijd lat/lon (met nulls) plus fix en kwaliteitsvelden. Beide
     # samenvoegen, en een null uit /api/gps mag een echte waarde uit
     # /api/data niet overschrijven.
     drone = gps_velden(gps_data, normaliseer=False)
@@ -604,8 +627,6 @@ def parse_data(data, gps_data=None, verwacht=None):
             if waarde is not None:
                 drone[sleutel] = waarde
     if drone:
-        if "fix" in drone:
-            drone["fix"] = normaliseer_fix(drone["fix"])
         body["drone"] = drone
 
     launch = data.get("gps_alt_launch")

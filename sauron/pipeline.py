@@ -26,9 +26,9 @@ import math
 from . import classify, geo, thermal
 from .config import DEFAULT
 
-# Fixkwaliteit onder dit nummer heeft geen betrouwbare 3D-positie
-# (0 = geen fix, 1 = 2D: wel lat/lon, geen hoogte).
-MIN_FIX_FOR_LOCATION = 2
+# Ruwe UBX NAV-PVT-fixType: 3 = 3D, 4 = GNSS + dead reckoning.
+# Type 5 is alleen tijd en mag dus nooit als positie worden geaccepteerd.
+POSITION_FIX_TYPES = (3, 4)
 
 
 def _valid_position(lat, lon):
@@ -51,8 +51,9 @@ def _valid_position(lat, lon):
     return not (lat == 0.0 and lon == 0.0)
 
 
-def _location_blocker(lat, lon, agl, gps_fix, position_age_s=None,
-                      cfg=DEFAULT):
+def _location_blocker(lat, lon, agl, heading_deg, gps_fix,
+                      position_age_s=None, horizontal_accuracy_m=None,
+                      heading_accuracy_deg=None, cfg=DEFAULT):
     """Waarom er géén locatie berekend kan worden (None = wel berekenen)."""
     if position_age_s is not None:
         try:
@@ -74,9 +75,40 @@ def _location_blocker(lat, lon, agl, gps_fix, position_age_s=None,
     if not _valid_position(lat, lon):
         return ("geen locatie: ongeldige dronepositie (%s, %s)"
                 % (lat, lon))
-    if gps_fix is None or gps_fix < MIN_FIX_FOR_LOCATION:
-        return ("geen locatie: GPS-fix te zwak (fix %s, sats nodig voor 3D)"
+    try:
+        fix_nummer = int(float(gps_fix))
+    except (TypeError, ValueError):
+        fix_nummer = None
+    if fix_nummer not in POSITION_FIX_TYPES:
+        return ("geen locatie: GPS-fix niet positioneel 3D (fix %s)"
                 % gps_fix)
+    if horizontal_accuracy_m is None:
+        return ("geen locatie: GPS-onzekerheid in meters ontbreekt "
+                "(hAcc is verplicht)")
+    try:
+        hacc = float(horizontal_accuracy_m)
+    except (TypeError, ValueError):
+        hacc = None
+    if hacc is None or not math.isfinite(hacc) or hacc < 0:
+        return "geen locatie: ongeldige GPS-onzekerheid (hAcc)"
+    if hacc > cfg.max_horizontal_accuracy_m:
+        return ("geen locatie: GPS-onzekerheid %.1f m (max %.1f m)"
+                % (hacc, cfg.max_horizontal_accuracy_m))
+    if heading_deg is None:
+        return ("geen locatie: betrouwbare heading ontbreekt "
+                "(GPS-koers werkt niet tijdens hover)")
+    if heading_accuracy_deg is None:
+        return ("geen locatie: heading-onzekerheid ontbreekt "
+                "(heading accuracy is verplicht)")
+    try:
+        heading_acc = float(heading_accuracy_deg)
+    except (TypeError, ValueError):
+        heading_acc = None
+    if heading_acc is None or not math.isfinite(heading_acc) or heading_acc < 0:
+        return "geen locatie: ongeldige heading-onzekerheid"
+    if heading_acc > cfg.max_heading_accuracy_deg:
+        return ("geen locatie: heading-onzekerheid %.1f° (max %.1f°)"
+                % (heading_acc, cfg.max_heading_accuracy_deg))
     return None
 
 
@@ -114,8 +146,9 @@ def _schat_bron_temperatuur(apparent_c, afstand_drone_m, ambient_c):
 
 def detect_event(frame, drone_lat, drone_lon, heading_deg,
                  gps_alt_now, gps_alt_launch, gps_fix=None,
-                 position_age_s=None, agl_m=None, cfg=DEFAULT, persist=None,
-                 known=None):
+                 position_age_s=None, horizontal_accuracy_m=None,
+                 heading_accuracy_deg=None, agl_m=None, cfg=DEFAULT,
+                 persist=None, known=None):
     """Verwerk één meetmoment. Retourneert een plat dict (JSON-klaar).
 
     - 'fires' bevat alleen geclassificeerde branden, elk verrijkt met
@@ -187,9 +220,10 @@ def detect_event(frame, drone_lat, drone_lon, heading_deg,
             bezet.append((kandidaat["x"], kandidaat["y"]))
         hotspots.sort(key=lambda h: h["max_temp"], reverse=True)
 
-    heading = 0.0 if heading_deg is None else float(heading_deg)
-    # Montage-offset van de warmtecamera t.o.v. het kompas (config).
-    heading = (heading + cfg.heading_offset_deg) % 360.0
+    heading = None if heading_deg is None else float(heading_deg)
+    if heading is not None:
+        # Montage-offset van de warmtecamera t.o.v. het kompas (config).
+        heading = (heading + cfg.heading_offset_deg) % 360.0
 
     beoordeeld = [
         {**hotspot, **classify.classify_hotspot(hotspot, ambient, cfg)}
@@ -198,10 +232,10 @@ def detect_event(frame, drone_lat, drone_lon, heading_deg,
     fires = [] if problemen else [dict(b) for b in beoordeeld
                                   if b["level"] == "fire"]
 
-    warning = _location_blocker(drone_lat, drone_lon, agl, gps_fix,
-                                position_age_s, cfg)
-    if warning is None and (heading_deg is None or not math.isfinite(heading)):
-        warning = "geen locatie: heading ontbreekt of is ongeldig"
+    warning = _location_blocker(
+        drone_lat, drone_lon, agl, heading, gps_fix, position_age_s,
+        horizontal_accuracy_m, heading_accuracy_deg, cfg,
+    )
     for brand in fires:
         if warning is not None:
             brand.update({"hotspot_lat": None, "hotspot_lon": None,
@@ -213,6 +247,8 @@ def detect_event(frame, drone_lat, drone_lon, heading_deg,
         brand.update(geo.locate_hotspot(
             drone_lat, drone_lon, heading, agl, x, y, cfg,
         ))
+        brand["gps_accuracy_m"] = horizontal_accuracy_m
+        brand["heading_accuracy_deg"] = heading_accuracy_deg
         brand["bron_temperatuur_schatting"] = _schat_bron_temperatuur(
             brand["max_temp"], brand["afstand_drone_m"], ambient,
         )

@@ -16,7 +16,7 @@ Routes:
 - GET  /api/flights       lijst met lokale vluchtbestanden (JSONL)
 - GET  /api/flights/<f>   download één vluchtbestand
 
-Gebruik (veld):  python3 dashboard.py            # wacht op POSTs
+Gebruik (veld):  python3 dashboard.py            # pollt ESP32 /api/data + /api/gps
 Gebruik (demo):  python3 dashboard.py --demo     # gesimuleerde live-feed
 Open daarna: http://localhost:8000
 
@@ -63,7 +63,14 @@ WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 with open(WEB_DIR / "index.html", "rb") as _f:
     _INDEX = _f.read()  # één keer laden: dashboard verandert niet tijdens vlucht
 
-FIX_LABELS = {0: "geen", 1: "2D", 2: "3D", 3: "3D rtk"}
+FIX_LABELS = {
+    0: "geen",
+    1: "dead reckoning",
+    2: "2D",
+    3: "3D",
+    4: "3D + dead reckoning",
+    5: "alleen tijd",
+}
 
 # Draadje naar het tekstlogbestand (sauron.applog zet de handlers). Alles
 # wat de operator in de UI ziet komt zo ook op schijf terecht.
@@ -241,9 +248,16 @@ class App:
                                        ("lon", "drone_lon"),
                                        ("alt_msl", "alt_msl"),
                                        ("heading_deg", "heading_deg"),
+                                       ("speed_mps", "speed_mps"),
+                                       ("h_acc_m", "position_accuracy_m"),
+                                       ("v_acc_m", "vertical_accuracy_m"),
+                                       ("speed_acc_mps", "speed_accuracy_mps"),
+                                       ("heading_acc_deg", "heading_accuracy_deg"),
+                                       ("heading_source", "heading_source"),
                                        ("fix", "fc_fix"),
                                        ("sats", "fc_sats"),
                                        ("hdop", "fc_hdop"),
+                                       ("pdop", "fc_pdop"),
                                        ("age_s", "gps_age_s")):
                 if drone and drone.get(sleutel) is not None:
                     setattr(st, attribuut, drone[sleutel])
@@ -396,9 +410,16 @@ class App:
             "lon": _first(ruw, "lon", "lng", "longitude"),
             "alt_msl": _first(ruw, "alt_msl", "alt", "altitude"),
             "heading_deg": _first(ruw, "heading_deg", "heading", "yaw"),
+            "speed_mps": _first(ruw, "speed_mps", "speed", "ground_speed"),
+            "h_acc_m": _first(ruw, "h_acc_m", "horizontal_accuracy_m", "hacc"),
+            "v_acc_m": _first(ruw, "v_acc_m", "vertical_accuracy_m", "vacc"),
+            "speed_acc_mps": _first(ruw, "speed_acc_mps", "speed_accuracy_mps", "sacc"),
+            "heading_acc_deg": _first(ruw, "heading_acc_deg", "heading_accuracy_deg", "head_acc"),
+            "heading_source": ruw.get("heading_source"),
             "fix": ruw.get("fix"),
             "sats": ruw.get("sats"),
             "hdop": ruw.get("hdop"),
+            "pdop": ruw.get("pdop"),
             # Leeftijd van de positie (s), gevuld door de poll-lus als de
             # positie uit de 1 Hz-/api/gps komt en niet per frame vers is.
             "age_s": ruw.get("age_s"),
@@ -423,12 +444,17 @@ class App:
         if self._launch_alt is None:
             # De firmware roept sauronSetLaunchMsl() nooit aan, dus
             # gps_alt_launch komt niet mee. De eerste bruikbare GPS-hoogte
-            # is dan het lanceerpunt: AGL en coördinaten werken meteen.
-            # Met --launch-alt (of een herstart op de grond) is het exact.
+            # is dan het lanceerpunt. Accepteer die referentie alleen wanneer
+            # UBX ook een bruikbare hAcc meldt; NMEA-HDOP is geen afstand.
             hoogte = drone["alt_msl"]
-            leeftijd = drone.get("age_s")
-            if (hoogte is not None and _fix_nummer(drone["fix"]) >= 2
-                    and (leeftijd is None or float(leeftijd) <= self.cfg.max_position_age_s)):
+            hacc = drone.get("h_acc_m")
+            try:
+                hacc_ok = (hacc is not None and
+                           float(hacc) <= self.cfg.max_horizontal_accuracy_m)
+            except (TypeError, ValueError):
+                hacc_ok = False
+            if (hoogte is not None and _fix_nummer(drone["fix"]) >= 3
+                    and hacc_ok):
                 try:
                     hoogte = float(hoogte)
                 except (TypeError, ValueError):
@@ -441,6 +467,11 @@ class App:
                         "(eerste 3D-fix; herstart op de grond of gebruik "
                         "--launch-alt voor een exacte AGL)" % hoogte,
                     )
+            elif hacc is not None and not hacc_ok:
+                self._note_once(
+                    "launch-accuracy",
+                    "lanceerhoogte nog niet gezet: GPS-onzekerheid is te groot",
+                )
 
         launch = self._launch_alt
         if launch is not None:
@@ -456,8 +487,8 @@ class App:
         if drone["heading_deg"] is None:
             self._note_once(
                 "heading",
-                "heading ontbreekt in het pakket: aanname 0 (coördinaten "
-                "onbetrouwbaar)",
+                "betrouwbare heading ontbreekt: brand wel melden, geen "
+                "hotspotcoördinaten gokken",
             )
         if drone["alt_msl"] is None:
             self._note_once("alt", "GPS-hoogte ontbreekt: geen AGL, geen locatie")
@@ -467,8 +498,8 @@ class App:
     def ingest(self, frame, drone, gps_alt_launch, link=None, meta=None):
         """Verwerk één meetmoment en werk de staat bij. Retourneert resultaat.
 
-        'drone' = {"lat","lon","alt_msl","heading_deg", optioneel
-                    "fix","sats","hdop"} (FC/NMEA-kant, via ESP32-gateway).
+        'drone' bevat positie, hoogte, snelheid, ruwe UBX-fix en de
+        kwaliteitsvelden hAcc/vAcc/sAcc/headAcc/pDOP van de ESP32-gateway.
         """
         with self._lock:
             return self._ingest_locked(frame, drone, gps_alt_launch, link, meta)
@@ -511,6 +542,8 @@ class App:
             raw_frame, drone["lat"], drone["lon"], drone["heading_deg"],
             drone["alt_msl"] if geldig else None, gps_alt_launch if geldig else None,
             gps_fix=drone.get("fix"), position_age_s=positie_leeftijd,
+            horizontal_accuracy_m=drone.get("h_acc_m"),
+            heading_accuracy_deg=drone.get("heading_acc_deg"),
             agl_m=agl, cfg=self.cfg, persist=persist, known=bekend,
         )
 
@@ -584,9 +617,16 @@ class App:
             st.alt_msl = drone["alt_msl"]
             st.agl_m = resultaat["agl_m"]
             st.heading_deg = drone["heading_deg"]
+            st.speed_mps = drone.get("speed_mps")
+            st.position_accuracy_m = drone.get("h_acc_m")
+            st.vertical_accuracy_m = drone.get("v_acc_m")
+            st.speed_accuracy_mps = drone.get("speed_acc_mps")
+            st.heading_accuracy_deg = drone.get("heading_acc_deg")
+            st.heading_source = drone.get("heading_source")
             st.fc_fix = nieuwe_fix
             st.fc_sats = drone.get("sats")
             st.fc_hdop = drone.get("hdop")
+            st.fc_pdop = drone.get("pdop")
             st.gps_age_s = positie_leeftijd
             st.ambient = resultaat["ambient"]
             st.threshold = resultaat["threshold"]
@@ -617,9 +657,16 @@ class App:
                         "lat": drone["lat"], "lon": drone["lon"],
                         "alt_msl": drone["alt_msl"],
                         "heading_deg": drone["heading_deg"],
+                        "speed_mps": drone.get("speed_mps"),
+                        "h_acc_m": drone.get("h_acc_m"),
+                        "v_acc_m": drone.get("v_acc_m"),
+                        "speed_acc_mps": drone.get("speed_acc_mps"),
+                        "heading_acc_deg": drone.get("heading_acc_deg"),
+                        "heading_source": drone.get("heading_source"),
                         "fix": nieuwe_fix,
                         "sats": drone.get("sats"),
                         "hdop": drone.get("hdop"),
+                        "pdop": drone.get("pdop"),
                         "age_s": positie_leeftijd,
                     },
                     "link": link,
@@ -780,6 +827,8 @@ def make_handler(app):
                                  "n_fires": resultaat["n_fires"],
                                  "n_suspects": resultaat.get("n_suspects", 0),
                                  "seq": resultaat.get("seq"),
+                                 "location_warning":
+                                     resultaat.get("location_warning"),
                                  "fires": resultaat["fires"]})
             elif self.path in ("/api/start-flight", "/api/new-flight"):
                 try:

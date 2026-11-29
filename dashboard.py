@@ -38,8 +38,12 @@ from sauron.sim import make_frame
 
 LOG = logging.getLogger("sauron.dashboard")
 
-# Vaste demo-positie: 25 m MSL, gelanceerd vanaf 10 m -> AGL 15 m.
-DRONE = {"lat": 52.090000, "lon": 4.310000, "alt_msl": 25.0, "heading_deg": 90.0, "fix": 2}
+# Vaste demo-telemetrie: 25 m MSL, gelanceerd vanaf 10 m -> AGL 15 m.
+DRONE = {"lat": 52.090000, "lon": 4.310000, "alt_msl": 25.0,
+         "heading_deg": 90.0, "heading_source": "demo",
+         "heading_acc_deg": 2.0, "speed_mps": 8.3,
+         "speed_acc_mps": 0.05, "h_acc_m": 1.5, "v_acc_m": 3.0,
+         "pdop": 1.2, "fix": 3, "sats": 16}
 ALT_LANCERING = 10.0
 
 
@@ -266,7 +270,7 @@ def _link_regel(latentie, interval, frames_fout, frames_ok, resultaten,
 
 
 def esp32_loop(app, base_url=esp32.DEFAULT_BASE_URL, interval=0.25,
-               camera_size=(480, 320), camera_quality=10, setup_camera=True,
+               camera_size=(480, 320), camera_quality=4, setup_camera=True,
                capture_rgb=0.0):
     """Poll /api/data + /api/gps en voer elk frame als ingest uit.
 
@@ -465,6 +469,10 @@ def esp32_loop(app, base_url=esp32.DEFAULT_BASE_URL, interval=0.25,
             body["frame"] = esp32.spiegel_frame_x(body["frame"],
                                                  app.cfg.width,
                                                  app.cfg.height)
+        if app.cfg.mirror_frame_y:
+            body["frame"] = esp32.spiegel_frame_y(body["frame"],
+                                                 app.cfg.width,
+                                                 app.cfg.height)
 
         try:
             app.ingest_body(body, link=link, meta=meta)
@@ -526,9 +534,9 @@ def main():
     parser.add_argument("--camera-size", default="480x320",
                         help="cameraresolutie voor de stock CameraWebServer "
                              "(standaard 480x320; 'none' slaat het over)")
-    parser.add_argument("--camera-quality", type=int, default=10,
+    parser.add_argument("--camera-quality", type=int, default=4,
                         help="JPEG-kwaliteit 4 (best) .. 63 (kleinst), "
-                             "standaard 10")
+                             "standaard 4")
     parser.add_argument("--no-camera-setup", action="store_true",
                         help="camera-instellingen niet aanpassen")
     # Ruwe frames staan STANDAARD in het vluchtbestand. Zonder die frames
@@ -560,6 +568,8 @@ def main():
     if args.launch_alt is not None:
         app.set_launch_alt(args.launch_alt)
     elif args.demo:
+        # De demo moet de beloofde 15 m AGL tonen. Zonder expliciete
+        # referentie ziet HeightReference de eerste 25 m-fix als de grond.
         app.set_launch_alt(ALT_LANCERING)
     app.start_watchdog()
     if args.demo:

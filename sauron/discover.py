@@ -34,6 +34,7 @@ class Ontvanger:
         self._thread = None
         self._stop = threading.Event()
         self._laatste_zoeker = None   # ip van de laatste zoeker
+        self._zoekers = set()         # al gemelde zoekers in deze sessie
 
     def start(self):
         """Start de luisterthread; stilletjes als de poort al bezet is.
@@ -67,7 +68,8 @@ class Ontvanger:
             if not data or not data.startswith(VERBINDER):
                 continue
             zoeker = afzender[0]
-            nieuw = zoeker != self._laatste_zoeker
+            nieuw = zoeker not in self._zoekers
+            self._zoekers.add(zoeker)
             self._laatste_zoeker = zoeker
             try:
                 self._sock.sendto(self.url.encode("utf-8"), afzender)

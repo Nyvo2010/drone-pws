@@ -2,7 +2,7 @@
 
 Architectuur (bewust zo plat mogelijk, klaar voor latere autonomie):
 
-    sensoren (ESP32/FC) --POST--> server.ingest --+--> pipeline (perceptie)
+    sensoren (ESP32) --GET/poll--> server.ingest --+--> pipeline (perceptie)
                                                   |
                                                   v
                                           State (DIT BESTAND)
@@ -26,15 +26,22 @@ from dataclasses import dataclass, field
 class State:
     """Alles wat het dashboard toont en latere autonomie nodig heeft."""
 
-    # -- Drone-positie (van flight controller via NMEA, door ESP32 geforwarded) --
+    # -- Drone-positie (u-blox GPS via ESP32; later eventueel FC-yaw) --
     drone_lat: float | None = None
     drone_lon: float | None = None
     alt_msl: float | None = None   # GPS-hoogte t.o.v. zeeniveau
     agl_m: float | None = None     # hoogte boven lanceerpunt (zie geo.py)
-    heading_deg: float = 0.0
+    heading_deg: float | None = None
+    speed_mps: float | None = None # GPS-grondsnelheid (Doppler/NAV-PVT)
+    position_accuracy_m: float | None = None
+    vertical_accuracy_m: float | None = None
+    speed_accuracy_mps: float | None = None
+    heading_accuracy_deg: float | None = None
+    heading_source: str | None = None
     fc_fix: int | None = None      # GPS-fixkwaliteit (0=geen, 1=2D, 2=3D, 3=GTX)
     fc_sats: int | None = None     # aantal satellieten
-    fc_hdop: float | None = None   # horizontale preciseheidsindicatie
+    fc_hdop: float | None = None   # legacy DOP-verhouding, niet een afstand
+    fc_pdop: float | None = None   # UBX NAV-PVT pDOP (niet verwarren met HDOP)
 
     # -- Perceptie (van pipeline.detect_event) -------------------------
     ambient: float | None = None
@@ -114,10 +121,17 @@ class State:
         self.drone_lon = None
         self.alt_msl = None
         self.agl_m = None
-        self.heading_deg = 0.0
+        self.heading_deg = None
+        self.speed_mps = None
+        self.position_accuracy_m = None
+        self.vertical_accuracy_m = None
+        self.speed_accuracy_mps = None
+        self.heading_accuracy_deg = None
+        self.heading_source = None
         self.fc_fix = None
         self.fc_sats = None
         self.fc_hdop = None
+        self.fc_pdop = None
         self.ambient = None
         self.threshold = None
         self.hotspots = []
@@ -150,9 +164,16 @@ class State:
                 "alt_msl": self.alt_msl,
                 "agl_m": self.agl_m,
                 "heading_deg": self.heading_deg,
+                "speed_mps": self.speed_mps,
+                "position_accuracy_m": self.position_accuracy_m,
+                "vertical_accuracy_m": self.vertical_accuracy_m,
+                "speed_accuracy_mps": self.speed_accuracy_mps,
+                "heading_accuracy_deg": self.heading_accuracy_deg,
+                "heading_source": self.heading_source,
                 "fc_fix": self.fc_fix,
                 "fc_sats": self.fc_sats,
                 "fc_hdop": self.fc_hdop,
+                "fc_pdop": self.fc_pdop,
                 "gps_age_s": self.gps_age_s,
             },
             "thermal": {

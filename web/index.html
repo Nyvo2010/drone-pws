@@ -402,12 +402,22 @@
   .btn-reset { color: var(--warning); border-color: rgba(255, 159, 10, .35); }
   .btn-reset:hover { background: rgba(255, 159, 10, .08); }
 
-  .agl-hero {
+  .tele-heroes {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--hair);
+  }
+  .tele-hero {
     display: flex;
     align-items: baseline;
     gap: 7px;
-    padding-bottom: 6px;
-    border-bottom: 1px solid var(--hair);
+    min-width: 0;
+  }
+  .tele-hero + .tele-hero {
+    padding-left: 12px;
+    border-left: 1px solid var(--hair);
   }
   .hero-num {
     font-size: 30px;
@@ -454,6 +464,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .kv dd.warn { color: var(--warning); }
 
   .sysrow {
     display: flex;
@@ -779,14 +790,22 @@
           <span class="meta" id="fix-badge">—</span>
         </div>
         <div class="tbody tele-body">
-          <div class="agl-hero">
-            <span class="hero-num" id="d-agl">—</span>
-            <span class="hero-unit">m agl</span>
-            <span class="hero-sub"><span id="d-msl">—</span> m msl</span>
+          <div class="tele-heroes">
+            <div class="tele-hero">
+              <span class="hero-num" id="d-agl">—</span>
+              <span class="hero-unit">m agl</span>
+              <span class="hero-sub"><span id="d-msl">—</span> m msl</span>
+            </div>
+            <div class="tele-hero">
+              <span class="hero-num" id="d-speed">—</span>
+              <span class="hero-unit">m/s</span>
+              <span class="hero-sub"><span id="d-speed-kmh">—</span> km/h</span>
+            </div>
           </div>
           <dl class="kv">
             <div><dt>positie</dt><dd id="d-pos">—</dd></div>
             <div><dt>heading</dt><dd id="d-heading">—</dd></div>
+            <div><dt>gps-nauwkeurigheid</dt><dd id="d-accuracy">—</dd></div>
             <div><dt>gps</dt><dd id="d-gps">—</dd></div>
             <div><dt>verbinding</dt><dd id="d-link">—</dd></div>
             <div><dt>max</dt><dd id="t-max">—</dd></div>
@@ -1009,7 +1028,9 @@
       ? Math.max(0, Date.now() / 1000 - state.frame.t) : null;
     return [
       { naam: "verbinding", ok: age != null && age <= 3 },
-      { naam: "gps", ok: d.fc_fix != null && d.fc_fix >= 2 },
+      { naam: "gps", ok: (d.fc_fix === 3 || d.fc_fix === 4)
+          && d.position_accuracy_m != null
+          && Number(d.position_accuracy_m) <= 10 },
       { naam: "warmtecamera",
         ok: !state.thermal_fault && frameAge != null && frameAge <= 2.5 },
       { naam: "rgb-camera",
@@ -1312,16 +1333,15 @@
   });
   rgbImg.addEventListener("error", () => { $("rgb-fb").hidden = false; });
 
-  // Vaste weergavecadans: de firmware heeft geen pacing in de stream, dus
-  // frames komen in bursts. Direct bij ontvangst tekenen geeft schokken;
-  // 15x per seconde het nieuwste frame tekenen loopt gelijkmatig en kost
-  // nooit meer dan één decode per stap.
+  // Vaste weergavecadans: teken maximaal 30 keer per seconde en pak steeds
+  // alleen het nieuwste frame. Zo blijft de browser gelijk met de 30-FPS
+  // firmwarestream zonder een oude JPEG-queue op te bouwen.
   setInterval(() => {
     if (!rgbPending || rgbPending === rgbRendered) return;
     if (document.hidden) return;
     rgbRendered = rgbPending;
     rgbShow(rgbPending);
-  }, 66);
+  }, 33);
 
   // Stream die stilvalt (WiFi weg, camera vast) weer op gang brengen met een
   // nieuwe fetch — maar niet vaker dan de backoff toelaat, en niet terwijl
@@ -1445,7 +1465,10 @@
   });
 
   // ---------- telemetry ----------
-  const FIX_LABELS = { 0: "geen fix", 1: "2D", 2: "3D", 3: "3D rtk" };
+  const FIX_LABELS = {
+    0: "geen fix", 1: "dead reckoning", 2: "2D", 3: "3D",
+    4: "3D + dead reckoning", 5: "alleen tijd"
+  };
 
   function gpsText(d) {
     const parts = [];
@@ -1456,6 +1479,7 @@
     }
     if (d.fc_sats != null && d.fc_sats >= 0) parts.push(d.fc_sats + " sat");
     if (d.fc_hdop != null) parts.push(Number(d.fc_hdop).toFixed(1) + " hdop");
+    if (d.fc_pdop != null) parts.push(Number(d.fc_pdop).toFixed(1) + " pdop");
     // Oude positie: wel zichtbaar, maar er komen geen coördinaten meer uit.
     if (d.gps_age_s != null && d.gps_age_s >= 2) {
       parts.push(Math.round(d.gps_age_s) + " s oud");
@@ -1482,11 +1506,26 @@
     $("d-agl").textContent = fmt(agl, 1);
     $("d-agl").classList.toggle("warn", agl != null && (agl < 5 || agl > 30));
     $("d-msl").textContent = fmt(d.alt_msl, 1);
+    $("d-speed").textContent = fmt(d.speed_mps, 2);
+    $("d-speed-kmh").textContent = d.speed_mps == null
+      ? "—"
+      : fmt(Number(d.speed_mps) * 3.6, 1);
 
     $("d-pos").textContent = (d.lat != null && d.lon != null)
       ? `${Number(d.lat).toFixed(5)}, ${Number(d.lon).toFixed(5)}`
       : "—";
-    $("d-heading").textContent = fmt(d.heading_deg, 0, "°");
+    $("d-heading").textContent = d.heading_deg == null
+      ? "— (hover: GPS-koers ongeldig)"
+      : fmt(d.heading_deg, 1, "°")
+        + (d.heading_accuracy_deg == null
+          ? "" : " ±" + fmt(d.heading_accuracy_deg, 1, "°"));
+    $("d-accuracy").textContent = d.position_accuracy_m == null
+      ? "niet gerapporteerd"
+      : "±" + fmt(d.position_accuracy_m, 1, " m horizontaal")
+        + (d.vertical_accuracy_m == null
+          ? "" : " · ±" + fmt(d.vertical_accuracy_m, 1, " m verticaal"));
+    $("d-accuracy").classList.toggle(
+      "warn", d.position_accuracy_m == null || Number(d.position_accuracy_m) > 10);
     $("d-gps").textContent = gpsText(d);
     $("d-link").textContent = linkText(state.link);
     $("d-link").classList.toggle(
@@ -1494,9 +1533,12 @@
                  && state.link.ok_pct < 80));
 
     const badge = $("fix-badge");
-    const fixOk = d.fc_fix != null && d.fc_fix >= 2;
-    badge.textContent = d.fc_fix == null ? "—" : (fixOk ? "fix ok" : "geen fix");
-    badge.className = "meta" + (d.fc_fix != null && !fixOk ? " alert" : "");
+    const fixOk = d.fc_fix === 3 || d.fc_fix === 4;
+    const accuracyOk = d.position_accuracy_m != null
+      && Number(d.position_accuracy_m) <= 10;
+    badge.textContent = d.fc_fix == null ? "—"
+      : (fixOk && accuracyOk ? "gps nauwkeurig" : fixOk ? "gps onzeker" : "geen fix");
+    badge.className = "meta" + (d.fc_fix != null && (!fixOk || !accuracyOk) ? " alert" : "");
 
     $("sys-mode").textContent = state.mode || "—";
 
@@ -1605,6 +1647,8 @@
           ["afstand over grond", f.afstand_m != null ? fmt(f.afstand_m, 1, " m") : "—"],
           ["hoogte drone → hotspot", f.hoogte_m != null ? fmt(f.hoogte_m, 1, " m") : "—"],
           ["afstand drone → hotspot", f.afstand_drone_m != null ? fmt(f.afstand_drone_m, 1, " m") : "—"],
+          ["GPS-onzekerheid", f.gps_accuracy_m != null ? "±" + fmt(f.gps_accuracy_m, 1, " m") : "—"],
+          ["heading-onzekerheid", f.heading_accuracy_deg != null ? "±" + fmt(f.heading_accuracy_deg, 1, "°") : "—"],
           ["vlam (schatting)", f.bron_temperatuur_schatting
             ? f.bron_temperatuur_schatting.laag_c + "–"
               + f.bron_temperatuur_schatting.hoog_c + " °C"

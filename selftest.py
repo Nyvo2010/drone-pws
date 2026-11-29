@@ -5,9 +5,8 @@ Twee vragen beantwoorden zonder vliegtuig:
 1. Werkt de thermische keten op de laptop? -> we posten een synthetisch
    warm frame met GPS naar /api/ingest en kijken of er een brand met
    coördinaten uit komt en of het vluchtbestand gevuld wordt.
-2. Werkt de GPS-route zoals de drone hem straks loopt? -> we posten een
-   frame met RUWE NMEA (GGA/RMC) in plaats van geparseerde velden: de
-   ESP32 hoeft alleen de serial-regels van G37 door te geven.
+2. Is de legacy NMEA-route veilig? -> een GGA/RMC-fix zonder hAcc/headAcc
+   mag wel telemetrie geven, maar geen zogenaamd nauwkeurige brandlocatie.
 3. Werkt de ESP32? -> /api/status, /api/data en /capture. Het frame dat
    het bord echt teruggeeft gaat door dezelfde detectie als in het veld.
    Dit stuk slaat over als de drone niet bereikbaar is (dan is dat geen
@@ -41,7 +40,9 @@ from sauron.server import App, make_handler
 from sauron.sim import make_frame
 
 DRONE = {"lat": 52.090000, "lon": 4.310000, "alt_msl": 25.0,
-         "heading_deg": 90.0, "fix": 3, "sats": 12, "hdop": 0.9}
+         "heading_deg": 90.0, "heading_source": "test",
+         "heading_acc_deg": 2.0, "h_acc_m": 1.5, "v_acc_m": 3.0,
+         "fix": 3, "sats": 12, "pdop": 1.2}
 ALT_LANCERING = 10.0
 
 # Wat een GEP-M10 op zijn serial-poort zet (G37 op de ESP32). De laptop
@@ -150,8 +151,8 @@ def test_thermische_keten():
 
 
 def test_nmea_keten():
-    """Frame + ruwe NMEA, precies zoals de ESP32 hem straks post."""
-    print("\n== gps via de esp32 (ruwe NMEA) ==")
+    """Legacy NMEA blijft leesbaar, maar mist de kwaliteitsvelden van UBX."""
+    print("\n== legacy gps via ruwe NMEA (veilig weigeren) ==")
     with tempfile.TemporaryDirectory() as logmap:
         app = App(recorder=FlightRecorder(logmap))
         # De firmware stuurt voorlopig geen lanceerhoogte mee.
@@ -174,7 +175,7 @@ def test_nmea_keten():
                   and abs(drone["lat"] - 52.09) < 1e-3,
                   "positie uit NMEA in de staat", str(drone.get("lat")))
             check(drone.get("fc_fix") == 2,
-                  "fix uit GGA (kwaliteit 1 = 3D)", str(drone.get("fc_fix")))
+                  "legacy GGA-fixkwaliteit gelezen", str(drone.get("fc_fix")))
             check(drone.get("fc_sats") == 8, "satellieten uit GGA",
                   str(drone.get("fc_sats")))
             check(drone.get("agl_m") is not None
@@ -182,8 +183,12 @@ def test_nmea_keten():
                   "AGL = GPS-hoogte - lanceerhoogte",
                   str(drone.get("agl_m")))
             branden = staat.get("fires") or []
-            check(bool(branden) and branden[0].get("hotspot_lat") is not None,
-                  "brand met coördinaten uit de NMEA-positie")
+            check(bool(branden) and branden[0].get("hotspot_lat") is None,
+                  "geen verzonnen brandcoördinaten zonder UBX-nauwkeurigheid")
+            waarschuwing = str(antwoord.get("location_warning") or "")
+            check("fix" in waarschuwing or "hAcc" in waarschuwing,
+                  "operator krijgt uitleg waarom locatie is geweigerd",
+                  waarschuwing)
         finally:
             httpd.shutdown()
             httpd.server_close()
@@ -388,9 +393,11 @@ def test_link(base_url):
           "%d bytes in 3 s, UBX-berichten %s, checksumfouten %s"
           % (bytes_delta, gps.get("ubx_messages"),
              gps.get("checksum_failures")))
-    print("       fix %s, %s satellieten, HDOP %s, baud %s"
+    gps_meting = client.gps() or {}
+    print("       fix %s, %s satellieten, hAcc %s m, pDOP %s, baud %s"
           % (gps.get("fix_type"), gps.get("satellites"),
-             (client.gps() or {}).get("hdop"), gps.get("baud")))
+             gps_meting.get("h_acc_m"), gps_meting.get("pdop"),
+             gps.get("baud")))
     uptime = (status.get("stream") or {}).get("last_frame_at_ms")
     if isinstance(uptime, int) and uptime < 60000:
         print("       [--] bord pas %d s op: na een herstart beginnen de "
@@ -476,7 +483,7 @@ def test_esp32(base_url):
         print("       LET OP: framesize is %s, gewenst 480x320 (waarde %s)"
               % (status.get("framesize"), gewenst))
         print("       pas dit toe met:  python3 dashboard.py "
-              "--camera-size 480x320 --camera-quality 10")
+              "--camera-size 480x320 --camera-quality 4")
     if status.get("hmirror") != 1:
         print("       LET OP: horizontale spiegeling staat UIT "
               "(dashboard.py zet hem standaard aan)")

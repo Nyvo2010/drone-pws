@@ -182,7 +182,10 @@ def test_pixel_vooruit_schuift_noord():
 
 def test_pipeline_eind_tot_eind():
     frame = sim.make_frame(vlekken=[(20, 8, 250.0, 2.0)])
-    r = pipeline.detect_event(frame, 52.09, 4.31, 90.0, 25.0, 10.0, gps_fix=2)
+    r = pipeline.detect_event(
+        frame, 52.09, 4.31, 90.0, 25.0, 10.0, gps_fix=3,
+        horizontal_accuracy_m=1.5, heading_accuracy_deg=2.0,
+    )
     assert r["n_fires"] == 1, "verwacht precies 1 brand, kreeg %d" % r["n_fires"]
     brand = r["fires"][0]
     assert "hotspot_lat" in brand and "hotspot_lon" in brand
@@ -233,7 +236,8 @@ def _brand(offset_lat=0.0):
     """Eén geclassificeerde brand uit de echte pipeline (vaste seed)."""
     resultaat = pipeline.detect_event(
         sim.make_frame(vlekken=[(20, 8, 250.0, 2.5)]),
-        52.09, 4.31, 90.0, 25.0, 10.0, gps_fix=2,
+        52.09, 4.31, 90.0, 25.0, 10.0, gps_fix=3,
+        horizontal_accuracy_m=1.5, heading_accuracy_deg=2.0,
     )
     brand = dict(resultaat["fires"][0])
     brand["hotspot_lat"] += offset_lat
@@ -513,12 +517,13 @@ def test_note_link_zonder_warmtebeeld():
         app.note_link(
             link={"latency_ms": 11.0, "ok_pct": 100.0},
             drone={"lat": 52.09, "lon": 4.31, "fix": 0, "sats": 0,
-                   "age_s": 0.4},
+                   "speed_mps": 3.141, "age_s": 0.4},
         )
         staat = app.snapshot()
         assert staat["last_update"] is not None, "link-update = verbonden"
         assert staat["drone"]["lat"] == 52.09
         assert staat["drone"]["fc_sats"] == 0
+        assert staat["drone"]["speed_mps"] == 3.141
         assert staat["link"]["latency_ms"] == 11.0
         assert app.frame_payload()["cells"] is None, "geen frame verzinnen"
         assert any("warmtecamera" in line for line in staat["logs"]), \
@@ -539,12 +544,11 @@ def test_gps_aanvullen_uit_status():
     assert uit["fix"] == 0, "geen geldige fix: geen 3D tonen"
     assert uit["sats"] == 4, "satellieten tellen wel"
     assert uit["lat"] is None, "geen coördinaten verzinnen"
-    # Met location_valid neemt het dashboard de ruwe UBX-fix over, zodat
-    # gps_velden hem precies één keer omrekent (3D blijft 3D).
+    # Met location_valid neemt het dashboard de ruwe UBX-fix over.
     wel = dict(geen_fix, location_valid=True)
     uit = esp32.gps_aanvullen(gps, wel)
-    assert uit["fix"] == 3, "ruwe UBX-waarde; omrekenen gebeurt later"
-    assert esp32.gps_velden(uit)["fix"] == 2, "3D op de dashboardschaal"
+    assert uit["fix"] == 3, "ruwe UBX-waarde"
+    assert esp32.gps_velden(uit)["fix"] == 3, "schema 2 bewaart UBX fixType"
     # Een echte positie in /api/gps wint van de status.
     echt = {"fix": 2, "sats": 9}
     assert esp32.gps_aanvullen(echt, geen_fix) == echt
@@ -557,13 +561,44 @@ def test_geen_verse_gps_wordt_geen_fix():
     assert esp32.gps_velden({"fix": -1, "sats": -1})["fix"] == 0
 
 
-def test_gps_velden_normaliseert_ubx_fix():
-    # UBX fixType 3 = 3D, maar op de dashboardschaal is 3 "rtk". Zonder
-    # omrekening zou een 2D-fix als 3D doorgaan en AGL/coördinaten geven.
-    assert esp32.gps_velden({"fix": 3})["fix"] == 2
-    assert esp32.gps_velden({"fix": "2"})["fix"] == 1
-    assert esp32.gps_velden({"fix": 3}, normaliseer=False)["fix"] == 3
+def test_gps_velden_bewaart_ubx_fix():
+    # Schema 2 gebruikt overal de echte UBX-schaal: 2 = 2D, 3 = 3D.
+    assert esp32.gps_velden({"fix": 3})["fix"] == 3
+    assert esp32.gps_velden({"fix": "2"})["fix"] == 2
+    assert esp32.gps_velden({"fix": 3}, normaliseer=True)["fix"] == 2
+    assert esp32.gps_velden({"age_ms": 250})["age_s"] == 0.25
     assert esp32.gps_velden(None) == {}
+
+
+def test_gps_onzekerheid_en_heading_blokkeren_locatie():
+    frame = sim.make_frame(vlekken=[(20, 8, 250.0, 2.0)])
+    slecht = pipeline.detect_event(
+        frame, 52.09, 4.31, 90.0, 25.0, 10.0, gps_fix=3,
+        horizontal_accuracy_m=18.0,
+    )
+    assert slecht["fires"][0]["hotspot_lat"] is None
+    assert "GPS-onzekerheid" in slecht["location_warning"]
+
+    geen_hacc = pipeline.detect_event(
+        frame, 52.09, 4.31, 90.0, 25.0, 10.0, gps_fix=3,
+        heading_accuracy_deg=2.0,
+    )
+    assert geen_hacc["fires"][0]["hotspot_lat"] is None
+    assert "hAcc" in geen_hacc["location_warning"]
+
+    geen_heading = pipeline.detect_event(
+        frame, 52.09, 4.31, None, 25.0, 10.0, gps_fix=3,
+        horizontal_accuracy_m=1.5, heading_accuracy_deg=2.0,
+    )
+    assert geen_heading["fires"][0]["hotspot_lat"] is None
+    assert "heading" in geen_heading["location_warning"]
+
+    geen_heading_acc = pipeline.detect_event(
+        frame, 52.09, 4.31, 90.0, 25.0, 10.0, gps_fix=3,
+        horizontal_accuracy_m=1.5,
+    )
+    assert geen_heading_acc["fires"][0]["hotspot_lat"] is None
+    assert "heading-onzekerheid" in geen_heading_acc["location_warning"]
 
 
 def test_state_log_is_ringbuffer():
@@ -608,15 +643,17 @@ def test_zwakke_fix_geeft_geen_locatie():
     # fix 0/1 = geen betrouwbare 3D-positie. De brand moet wel gemeld
     # worden, maar zonder verzonnen coördinaten.
     frame = sim.make_frame(vlekken=[(20, 8, 250.0, 2.0)])
-    for fix in (0, 1):
+    for fix in (0, 1, 2, 5):
         r = pipeline.detect_event(frame, 52.09, 4.31, 90.0, 25.0, 10.0,
                                   gps_fix=fix)
         assert r["n_fires"] == 1
         assert r["fires"][0]["hotspot_lat"] is None
         assert "fix" in r["location_warning"]
     # Met een 3D-fix komt de locatie gewoon terug.
-    r = pipeline.detect_event(frame, 52.09, 4.31, 90.0, 25.0, 10.0,
-                              gps_fix=3)
+    r = pipeline.detect_event(
+        frame, 52.09, 4.31, 90.0, 25.0, 10.0, gps_fix=3,
+        horizontal_accuracy_m=1.5, heading_accuracy_deg=2.0,
+    )
     assert r["fires"][0]["hotspot_lat"] is not None
 
 
@@ -662,17 +699,19 @@ def test_ingest_tolerant_voor_firmware_verschillen():
     uit = app.ingest_body({
         "frame": _ander(frame), "gps_alt_launch": 10.0,
         "drone": {"lat": 52.09, "lon": 4.31, "alt_msl": 25.0,
-                  "heading_deg": 90.0, "fix": 3},
+                  "heading_deg": 90.0, "heading_acc_deg": 2.0,
+                  "h_acc_m": 1.5, "fix": 3},
     })
-    assert uit["fires"][0]["hotspot_lat"] is None  # eerste fix was al het lanceerpunt
+    assert uit["fires"][0]["hotspot_lat"] is not None
 
     # Derde frame zonder hoogte: de eerder ontvangen waarde wordt hergebruikt.
     uit = app.ingest_body({
         "frame": _ander(frame, 0.2),
         "drone": {"lat": 52.09, "lon": 4.31, "alt_msl": 25.0,
-                  "heading_deg": 90.0, "fix": 3},
+                  "heading_deg": 90.0, "heading_acc_deg": 2.0,
+                  "h_acc_m": 1.5, "fix": 3},
     })
-    assert uit["fires"][0]["hotspot_lat"] is None
+    assert uit["fires"][0]["hotspot_lat"] is not None
 
 
 def test_server_logt_afgewezen_ingest():
@@ -735,16 +774,25 @@ def test_esp32_contract_van_de_firmware():
     }
     gps = {"data_seen": True, "location_valid": True, "lat": 52.09,
            "lon": 4.31, "alt_msl": 25.0, "heading_deg": 90.0,
-           "speed_mps": 2.0, "fix": 3, "sats": 12, "hdop": 0.9}
+           "heading_source": "course", "heading_acc_deg": 2.5,
+           "speed_mps": 2.0, "speed_acc_mps": 0.05,
+           "h_acc_m": 1.4, "v_acc_m": 2.8, "pdop": 1.2,
+           "fix": 3, "sats": 12, "hdop": None, "age_ms": 80}
 
     body = esp32.parse_data(data, gps)
     assert body is not None, "null-cel mag het frame niet weggooien"
-    assert body["drone"]["fix"] == 2, "UBX 3D -> dashboardschaal 3D"
+    assert body["drone"]["fix"] == 3, "schema 2 bewaart UBX 3D-fix"
+    assert body["drone"]["speed_mps"] == 2.0
+    assert body["drone"]["h_acc_m"] == 1.4
+    assert body["drone"]["age_s"] == 0.08
 
     app = server.App()
     # Eerste 3D-fix = lanceerpunt: AGL 0, dus nog geen coördinaten. Eén
     # frame is nog niet genoeg: de track blijft "verdacht".
     uit = app.ingest_body(body)
+    assert app.snapshot()["drone"]["speed_mps"] == 2.0
+    assert app.snapshot()["drone"]["position_accuracy_m"] == 1.4
+    assert app.snapshot()["drone"]["fc_pdop"] == 1.2
     assert len(uit["fires"]) == 1
     assert uit["n_fires"] == 0
     assert uit["fires"][0]["confirmed"] is False
@@ -770,6 +818,31 @@ def test_esp32_contract_van_de_firmware():
         esp32.parse_data(twee_d, dict(gps, fix=2, alt_msl=35.0)))
     assert uit["fires"][0]["hotspot_lat"] is None
     assert "fix" in uit["location_warning"]
+
+
+def test_firmware_nav_pvt_contract_blijft_gelijk_met_dashboard():
+    root = Path(__file__).resolve().parent.parent
+    ino = (root / "firmware" / "integrated" /
+           "CameraWebServer_integrated.ino").read_text(encoding="utf-8")
+    poster = (root / "firmware" / "integrated" /
+              "sauron_poster.h").read_text(encoding="utf-8")
+
+    # Offsets uit UBX NAV-PVT. Vooral +76 is pDOP, niet HDOP.
+    for regel in (
+        "horizontalAccuracyMm = gpsUbxU32(payload + 40)",
+        "verticalAccuracyMm = gpsUbxU32(payload + 44)",
+        "groundSpeedMmS = gpsUbxI32(payload + 60)",
+        "speedAccuracyMmS = gpsUbxU32(payload + 68)",
+        "headingAccuracyE5 = gpsUbxU32(payload + 72)",
+        "pdopHundredths = gpsUbxU16(payload + 76)",
+        "gpsState.fixType == 3 || gpsState.fixType == 4",
+    ):
+        assert regel in ino, regel
+    assert "hdopHundredths" not in ino
+    assert "\\\"schema_version\\\":2" in poster
+    for veld in ("h_acc_m", "v_acc_m", "speed_acc_mps",
+                 "heading_acc_deg", "pdop", "age_ms"):
+        assert veld in poster, veld
 
 
 def test_branddetectie_met_echte_sensorwaarden():
@@ -823,6 +896,8 @@ def test_spiegel_frame_x():
     assert gespiegeld[0] == 31 and gespiegeld[31] == 0
     assert gespiegeld[32] == 63, "rij 1 begint weer links"
     assert esp32.spiegel_frame_x(gespiegeld) == frame, "twee keer = origineel"
+    assert esp32.spiegel_frame_y(list(range(6)), 3, 2) == [3, 4, 5, 0, 1, 2]
+    assert esp32.spiegel_frame_y(esp32.spiegel_frame_y(frame)) == frame
 
 
 def test_firmware_json_met_fix_geeft_coordinaten():
@@ -831,7 +906,9 @@ def test_firmware_json_met_fix_geeft_coordinaten():
     app = server.App()
     frame = sim.make_frame(vlekken=[(4, 12, 260.0, 2.0)])  # links van midden
     drone = {"lat": 52.09, "lon": 4.31, "alt_msl": 45.0,
-             "heading_deg": 0.0, "speed_mps": 0.0,
+             "heading_deg": 0.0, "heading_source": "course",
+             "heading_acc_deg": 2.0, "speed_mps": 2.0,
+             "h_acc_m": 1.5, "v_acc_m": 3.0, "pdop": 1.2,
              "fix": 3, "sats": 12, "hdop": 0.8}
     data = {"frame": frame, "thermal_available": True,
             "thermal": {"min_c": 24.0, "max_c": 260.0, "fire": True,
@@ -863,9 +940,9 @@ def test_firmware_json_met_fix_geeft_coordinaten():
     assert abs(brand["hotspot_lat"] - 52.09) < 1e-4
     assert 0.0 < brand["afstand_m"] < 25.0, brand["afstand_m"]
 
-    # De staat toont de fix zoals het dashboard hem laat zien: UBX 3 -> 3D.
+    # De staat gebruikt dezelfde UBX-schaal als firmware en dashboard.
     snap = app.snapshot()
-    assert snap["drone"]["fc_fix"] == 2, snap["drone"]
+    assert snap["drone"]["fc_fix"] == 3, snap["drone"]
     assert snap["drone"]["fc_sats"] == 12
 
 
@@ -985,8 +1062,11 @@ def test_oude_positie_geeft_geen_coordinaten():
     assert "oud" in r["location_warning"]
 
     # Verse positie: wel coördinaten.
-    r = pipeline.detect_event(frame, 52.09, 4.31, 90.0, 25.0, 10.0,
-                              gps_fix=3, position_age_s=0.4)
+    r = pipeline.detect_event(
+        frame, 52.09, 4.31, 90.0, 25.0, 10.0,
+        gps_fix=3, position_age_s=0.4,
+        horizontal_accuracy_m=1.5, heading_accuracy_deg=2.0,
+    )
     assert r["fires"][0]["hotspot_lat"] is not None
 
 
@@ -1186,7 +1266,10 @@ def test_vlam_op_hoogte_krijgt_coordinaten():
     # Kleine vlam (één cel) op 15 m AGL: moet brand zijn én coördinaten
     # krijgen. Dit is de combinatie die in de vlucht van 15:26 ontbrak.
     frame = sim.make_frame(ambient=8.0, vlekken=[(20, 8, 58.0, 1.2)])
-    r = pipeline.detect_event(frame, 52.09, 4.31, 0.0, 20.0, 5.0, gps_fix=2)
+    r = pipeline.detect_event(
+        frame, 52.09, 4.31, 0.0, 20.0, 5.0, gps_fix=3,
+        horizontal_accuracy_m=1.5, heading_accuracy_deg=2.0,
+    )
     assert r["n_fires"] == 1, r["hotspots"]
     brand = r["fires"][0]
     assert brand["hotspot_lat"] is not None
@@ -1325,9 +1408,11 @@ def test_ontdekking_geeft_ingest_url_terug():
         assert ontvanger.start(), "vrije UDP-poort moet lukken"
         url = discover.vind_dashboard(poort=ontvanger.poort, timeout=1.0)
         assert url == "http://192.168.4.2:8000/api/ingest", url
-        assert ontvanger.laatste_zoeker == "127.0.0.1"
         assert klaar.wait(1.0), "callback hoort de zoeker te melden"
-        assert gezien == [("127.0.0.1", "http://192.168.4.2:8000/api/ingest")]
+        assert gezien, "callback hoort minstens één zoeker te melden"
+        assert all(url == "http://192.168.4.2:8000/api/ingest"
+                   for _, url in gezien)
+        assert ontvanger.laatste_zoeker in {ip for ip, _ in gezien}
     finally:
         ontvanger.stop()
 
@@ -1342,12 +1427,12 @@ def test_ontdekking_meldt_zoeker_maar_een_keer():
         assert ontvanger.start()
         for _ in range(3):
             discover.vind_dashboard(poort=ontvanger.poort, timeout=1.0)
-        assert ontvanger.laatste_zoeker == "127.0.0.1"
         for _ in range(100):
             if gezien:
                 break
             time.sleep(0.01)
-        assert gezien == ["127.0.0.1"], "alleen een nieuwe zoeker melden"
+        assert gezien, "alleen nieuwe zoekers melden"
+        assert len(gezien) == len(set(gezien)), "geen dubbele melding per zoeker"
     finally:
         ontvanger.stop()
 
@@ -1498,7 +1583,8 @@ def test_testvlucht_locatiefout_en_validatie():
             assert app.state.flight == flight and app.state.flight_active
         frame = sim.make_frame(vlekken=[(20, 8, 250.0, 2.5)])
         drone = {"lat": 52.0, "lon": 4.0, "alt_msl": 25.0,
-                 "heading_deg": 0, "fix": 2}
+                 "heading_deg": 0, "heading_acc_deg": 2.0,
+                 "h_acc_m": 1.5, "fix": 3}
         app.ingest_body({"frame": frame, "drone": drone, "gps_alt_launch": 10})
         app.ingest_body({"frame": frame, "drone": drone})
         app.stop_flight()

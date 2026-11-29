@@ -3,14 +3,15 @@
 **Formal title:** Bosbrand detectie drone (PWS).  
 **Informal name:** Sauron.
 
-Short project description (edit me).
+Geïntegreerd systeem voor RGB/thermische dronebeelden, nauwkeurige
+GPS-telemetrie en lokale bosbranddetectie op een laptop.
 
 ## Setup
 
 Geen installatie nodig: alleen Python 3 (stdlib, werkt offline).
 
 ```bash
-python3 tests/test_sauron.py   # tests moeten allemaal slagen
+python3 tests/test_sauron.py   # alle tests moeten slagen
 ```
 
 ## Netwerk Architectures
@@ -19,17 +20,18 @@ python3 tests/test_sauron.py   # tests moeten allemaal slagen
 
 De laptop verbindt zich met het WiFi-access point van de ESP32-S3-CAM
 (SSID `BosbrandDrone`, wachtwoord `12345678`, IP `192.168.4.1`).
-De ESP32 fungeert als gateway: het leest de RGB-camera (OV3660),
-de thermische sensor (MLX90640) én de GPS van de flight controller
-(GEP-M10-DQ via UART4) uit, en stuurt alles over WiFi door naar de laptop.
+De ESP32 fungeert als gateway: het leest de RGB-camera (OV5640 op het geteste bord),
+de thermische sensor (MLX90640) én de GEP-M10-DQ GPS rechtstreeks uit en
+serveert alles over WiFi aan de laptop.
 
 Datastromen:
 - **RGB**: MJPEG-stream `http://192.168.4.1:81/stream` (direct in browser `<img>`)
-- **Thermal + GPS**: standaard haalt de laptop de data op via `/api/data`
-  en `/api/gps`. Als alternatief kan de ESP32 POSTen naar
-  `http://<laptop>:8000/api/ingest` met `--ingest-mode post` op de laptop,
-  met `{frame: [768 floats], drone: {lat, lon, alt_msl, heading_deg,
-  fix, sats, hdop}, gps_alt_launch}`
+- **Thermal**: laptop pollt `http://192.168.4.1/api/data` op 4 Hz.
+- **GPS**: laptop pollt `http://192.168.4.1/api/gps` op 1 Hz. UBX NAV-PVT
+  levert naast positie/snelheid ook `h_acc_m`, `v_acc_m`, `speed_acc_mps`,
+  `heading_acc_deg` en `pdop`.
+  POST naar `http://<laptop>:8000/api/ingest` blijft beschikbaar voor tests
+  en compatibiliteit met oudere firmware.
 
   Alleen `frame` is strikt verplicht. Kleine contractverschillen worden
   geaccepteerd (`temps` i.p.v. `frame`, `heading` i.p.v. `heading_deg`,
@@ -50,10 +52,8 @@ python3 dashboard.py --ingest-mode post  # alternatief: POSTs ontvangen
 ```
 
 Open daarna: http://localhost:8000 — live RGB + thermal-canvas + GPS +
-branden + logboek. De server luistert standaard op `0.0.0.0:8000`, zodat de
-ESP32 op het WiFi-access point naar `http://<laptop-ip>:8000/api/ingest` kan
-POSTen; de startup-regel print dat LAN-adres. Alleen lokaal testen kan met
-`--host 127.0.0.1`.
+branden + logboek. `POST /api/ingest` blijft alleen als test-/compatibiliteits-
+endpoint bestaan; het normale veldpad is éénrichtings-polling vanaf de laptop.
 
 De laptop adverteert zichzelf ook via UDP: de ESP32 broadcast `SAURON?` naar
 poort 8001 en krijgt het ingest-adres terug (startup-regel
@@ -149,7 +149,10 @@ exact identieke frames gelden als één meting (bevroren sensorread).
 De brand wordt altijd gemeld, de locatie alleen als die echt te berekenen
 is. Zonder coördinaten (met uitleg in de waarschuwing en het logboek):
 
-- GPS-fix zwakker dan 3D (`fix` 0 of 1) — 2D heeft geen bruikbare hoogte;
+- GPS-fix is niet UBX-type 3/4 — 2D en time-only hebben geen bruikbare positie;
+- horizontale GPS-onzekerheid (`h_acc_m`) ontbreekt of is groter dan 10 m;
+- heading-onzekerheid ontbreekt of is groter dan 30 graden;
+- GPS-koers ontbreekt tijdens hover (daarvoor is echte FC-yaw nodig);
 - ongeldige dronepositie (0,0 of buiten -90..90 / -180..180);
 - hoogte ontbreekt (geen `alt_msl` of `gps_alt_launch`);
 - heading of 3D-fix ontbreekt;
@@ -237,7 +240,8 @@ from sauron.pipeline import detect_event
 
 resultaat = detect_event(
     frame_768, drone_lat=52.09, drone_lon=4.31, heading_deg=90.0,
-    gps_alt_now=25.0, gps_alt_launch=10.0, gps_fix=2,
+    gps_alt_now=25.0, gps_alt_launch=10.0, gps_fix=3,
+    horizontal_accuracy_m=1.5, heading_accuracy_deg=2.0,
 )
 print(resultaat["fires"][0]["hotspot_lat"], resultaat["fires"][0]["hotspot_lon"])
 ```

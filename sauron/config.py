@@ -53,12 +53,12 @@ class Config:
     # Rij 0 van het frame = voorkant (neus) van de drone. Als de sensor
     # 180 graden gedraaid is gemonteerd, zet dit op False.
     row0_is_forward: bool = True
-    # Horizontaal spiegelen van het warmtebeeld. De firmware levert het frame
-    # al gespiegeld aan (SAURON_MIRROR_X 1 in sauron_poster.h); deze vlag zet
-    # het beeld in de stand waarin de operator meekijkt. De flip gebeurt één
-    # keer, op de server, vóór detectie én weergave: anders zou de hotspot
-    # links in beeld staan terwijl de coördinaten rechts uitrekenen.
-    mirror_frame_x: bool = True
+    # De geïntegreerde firmware levert ruwe sensorvolgorde. De laptop past de
+    # historische veldoriëntatie toe: niet horizontaal, wel verticaal spiegelen.
+    # Dit gebeurt vóór detectie én weergave, dus kaders en coördinaten gebruiken
+    # exact hetzelfde frame. Na montage altijd met één warme hoek valideren.
+    mirror_frame_x: bool = False
+    mirror_frame_y: bool = True
 
     # -- Validatie van meetwaarden --------------------------------------
     # Dode pixels en I2C-flarden van de MLX90640 geven waarden als -273 of
@@ -284,13 +284,12 @@ class Config:
     meters_per_deg_lat: float = 111320.0
 
     # -- Camera en link --------------------------------------------------
-    # 480x320 met kwaliteit 10: klein genoeg om naast de MJPEG-stream
-    # soepel te blijven, groot genoeg om rook te herkennen. Alleen van
+    # 480x320 met kwaliteit 4 (beste JPEG-kwaliteit). Alleen van
     # toepassing op de stock CameraWebServer (/status + /control); de
     # eigen firmware van de drone heeft die endpoints niet.
     camera_width: int = 480
     camera_height: int = 320
-    camera_quality: int = 10
+    camera_quality: int = 4
     # Poll-cadans van /api/data. De sensor leest op 16 Hz; 4 Hz is vloeiend
     # en laat genoeg band over voor de RGB-stream.
     poll_interval_s: float = 0.25
@@ -300,6 +299,14 @@ class Config:
     # coördinaten die niet meer kloppen, dus na 3 s zeggen we "positie te
     # oud" in plaats van te gokken.
     max_position_age_s: float = 3.0
+    # UBX NAV-PVT hAcc is de door de ontvanger geschatte horizontale fout.
+    # Boven 10 m melden we de brand wel, maar publiceren we geen misleidende
+    # hotspotcoördinaten. Oudere/NMEA-firmware zonder hAcc blijft werken.
+    max_horizontal_accuracy_m: float = 10.0
+    # `heading_deg` uit NAV-PVT is bewegingsrichting (headMot), geen kompas.
+    # Als de ontvanger zelf een grotere onzekerheid meldt, is draaien van de
+    # pixeloffset naar de wereldkaart niet verantwoord.
+    max_heading_accuracy_deg: float = 30.0
 
     def for_agl(self, agl):
         """Kopie met drempels die bij deze hoogte horen.
