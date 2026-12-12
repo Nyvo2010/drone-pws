@@ -43,7 +43,9 @@ def check_height(agl, cfg=DEFAULT):
     dan een crash in het veld.
     """
     if agl < cfg.agl_min_m:
-        return "lager dan %.0f m: grondvlek klein, kans op vals alarm" % cfg.agl_min_m
+        return ("lager dan %.0f m: detectie actief met strenge "
+                "hoogte-afhankelijke drempels; buiten gekalibreerd bereik"
+                % cfg.agl_min_m)
     if agl > cfg.agl_max_m:
         return "hoger dan %.0f m: pixels groot, kleine brand onzichtbaar" % cfg.agl_max_m
     return None

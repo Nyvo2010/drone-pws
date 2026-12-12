@@ -1,5 +1,30 @@
 # Bosbrand detectie drone — kennisbank
 
+## Hoogtedrempels voor alle detectieroutes (12 december 2026)
+
+`Config.for_agl` interpoleert van strenge grenzen op <=5 m naar lagere
+grenzen op >=30 m. Voorheen bleven aanhoudendheid (+6 C globaal/lokaal)
+en nagloeien (+1,5 C lokaal) op elke hoogte even gevoelig, waardoor deze
+routes de strengere laagvlieggrenzen konden omzeilen. Nu schaalt ook dit mee:
+aanhoudendheid 50 -> 15 C absoluut en +30 -> +6 C globaal/lokaal;
+nagloeien +10 -> +1,5 C globaal/lokaal, met ringruistoets.
+De contrastroute vereist daarnaast 45 -> 15 C absoluut en de globale
+contrastgrens schaalt van +15 naar +6 C. Een echte bron rond 48 C blijft
+via de contrastroute detecteerbaar. Hoogte ontbreekt/ongeldig: strenge
+configuratie; lage hoogte schakelt branddetectie nooit uit.
+
+`python -m sauron.replay --live <vlucht.jsonl>` gebruikt alle opgeslagen,
+al georienteerde cells, gelogde tijd/AGL, HeatMemory en FireTracker. Het
+herberekent geen GPS-grondreferentie en slaat duplicaten over. Op
+`flight-20261212-111720.jsonl`: 1630 unieke frames; nieuwe tracks 7 -> 1,
+bevestigde tracks 5 -> 1; alle 108 bruikbare frames met een bron >=90 C
+bleven gedetecteerd. Frames met uitsluitend detecties <40 C daalden van
+419 naar 210. Dit is geen gelabelde evaluatie van foutpositieven: warmere
+voorwerpen en vuur kunnen op hoogte dezelfde gemeten temperatuur geven.
+Deze vlucht bereikte maximaal 10,8 m gelogde AGL; de grenzen op 30 m
+hebben nog veldvalidatie nodig. GPS-AGL is hoogte boven lanceerpunt,
+geen meting van afstand tot een bron of het plaatselijke terrein.
+
 > Actuele correctie: sinds de laatste codecontrole gebruikt de laptop voor
 > elke vlucht een vaste GPS-lanceerhoogte bij vluchtstart (of de eerste latere
 > verse 3D-fix). De vroegere laagste-mediaanregel hieronder is historisch en

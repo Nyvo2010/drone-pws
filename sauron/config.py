@@ -172,8 +172,11 @@ class Config:
     # eromheen uitkomt: een warme vloer is overal even warm (contrast ~0),
     # een brand heeft koude grond naast zich. Zonder deze regel zou elke
     # radiator of laptop in het lab een melding worden.
-    weak_local_delta_c: float = 6.0
-    weak_min_delta_c: float = 6.0
+    # Dichtbij is aanhoudende lichaams-/oppervlaktewarmte onvoldoende.
+    # Op hoogte worden deze grenzen verlaagd door for_agl.
+    weak_local_delta_c: float = 30.0
+    weak_min_delta_c: float = 30.0
+    weak_min_abs_c: float = 50.0
 
     # -- Laag 2, vierde route: contrast op afstand ----------------------
     # Vlucht 12 nov 12:25 ("Binnen Lab 1", 92 s, één warmtebron): dichtbij
@@ -188,6 +191,7 @@ class Config:
     # wordt de rand van een koude schaduw (ring kouder dan de mediaan) een
     # brand. Dit staat los van de brandgrens van +60 C.
     fire_contrast_min_delta_c: float = 15.0
+    fire_contrast_min_abs_c: float = 45.0
 
     # -- Laag 2: classificatie (relatief, niet absoluut) ----------------
     # Hoofdregel: de sprong boven de omgeving. Een brand is niet "boven een
@@ -230,17 +234,26 @@ class Config:
     small_blob_delta_high_c: float = 15.0
     small_blob_local_delta_high_c: float = 8.0
     threshold_above_ambient_high_c: float = 5.0
+    weak_local_delta_high_c: float = 6.0
+    weak_min_delta_high_c: float = 6.0
+    weak_min_abs_high_c: float = 15.0
+    fire_contrast_min_delta_high_c: float = 6.0
+    fire_contrast_min_abs_high_c: float = 15.0
+    continue_local_delta_high_c: float = 1.5
+    continue_min_delta_high_c: float = 1.5
 
     # -- Nagloeien: een gemeten brand blijft op dezelfde plek -------------
     # Labvlucht 13 nov 12:29 ("Binnen Lab 7"): het vuur stond van begin tot
     # einde in het midden van beeld, maar zakte na ~7 s naar +2..+8 C boven
     # de grond. Dat haalt geen enkele drempel hierboven, terwijl dezelfde
     # cel meetbaar heter bleef dan de ring eromheen (z 3-7 t.o.v. de
-    # ringruis). De drempels wereldwijd verlagen maakt elke lauwe plek een
-    # brand; daarom kijkt de keep-alive-probe alleen rond de plek waar al
+    # ringruis). Die lage grens geldt nu alleen op grotere hoogte; dichtbij
+    # is minstens +10 C globaal EN lokaal nodig. Wereldwijd verlagen maakt
+    # elke lauwe plek een brand; daarom kijkt de keep-alive-probe rond de plek waar al
     # een actieve track staat. Zodra de track uit beeld is, houdt het
     # nagloeien op: een oude plek mag geen nieuwe melding opwekken.
-    continue_local_delta_c: float = 1.5
+    continue_local_delta_c: float = 10.0
+    continue_min_delta_c: float = 10.0
     continue_local_z: float = 2.5
     continue_search_px: int = 3
 
@@ -348,6 +361,22 @@ class Config:
             small_blob_local_delta_c=tussen(
                 self.small_blob_local_delta_c,
                 self.small_blob_local_delta_high_c),
+            fire_contrast_min_delta_c=tussen(
+                self.fire_contrast_min_delta_c,
+                self.fire_contrast_min_delta_high_c),
+            fire_contrast_min_abs_c=tussen(
+                self.fire_contrast_min_abs_c,
+                self.fire_contrast_min_abs_high_c),
+            weak_local_delta_c=tussen(self.weak_local_delta_c,
+                                      self.weak_local_delta_high_c),
+            weak_min_delta_c=tussen(self.weak_min_delta_c,
+                                    self.weak_min_delta_high_c),
+            weak_min_abs_c=tussen(self.weak_min_abs_c,
+                                  self.weak_min_abs_high_c),
+            continue_local_delta_c=tussen(self.continue_local_delta_c,
+                                          self.continue_local_delta_high_c),
+            continue_min_delta_c=tussen(self.continue_min_delta_c,
+                                        self.continue_min_delta_high_c),
         )
 
 

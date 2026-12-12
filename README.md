@@ -234,6 +234,26 @@ Het print een tabel van drempel (dT) × min-area tegen het aantal
 frames met een brand, plus het aantal pixels buiten het geldige
 temperatuurbereik (je dode-pixel-diagnose).
 
+Met `python3 -m sauron.replay --live <vlucht.jsonl>` worden alle opgenomen
+frames verwerkt met de gelogde AGL en tijd, aanhoudendheidsgeheugen en
+tracking. Duplicaten tellen niet mee. De samenvatting telt detectieframes,
+nieuwe/bevestigde tracks en bruikbare frames met een bron van minstens 90 °C.
+Dit is een detectiereplay; GPS-grondreferentie en hardware worden niet opnieuw
+gesimuleerd. De aantallen bewijzen zonder gelabelde beelden geen echte brand.
+
+Alle classificatieroutes gebruiken hoogte-afhankelijke grenzen, inclusief
+aanhoudende zwakke bronnen en nagloeien. Op 5 m en lager gelden de strenge
+waarden; tot 30 m worden ze lineair verlaagd en daarboven begrensd. Bijvoorbeeld:
+de aanhoudende route vereist dichtbij minstens 50 °C én +30 °C globaal/lokaal,
+op 30 m minstens 15 °C én +6 °C globaal/lokaal. De contrast-route vereist
+dichtbij minstens 45 °C, op 30 m minstens 15 °C, naast contrast en hete kern.
+Een bestaande track vereist voor nagloeien dichtbij +10 °C globaal/lokaal,
+op 30 m +1,5 °C en voldoende contrast tegenover de ringruis.
+Zonder bruikbare hoogte gelden de strenge grenzen. Ook onder 5 m blijft
+branddetectie actief; de melding zegt alleen dat dit buiten het gekalibreerde
+bereik valt. Deze grenzen onderscheiden niet met zekerheid een mens van vuur;
+op hoogte blijft veldkalibratie met bekende warmtebronnen nodig.
+
 - `GET /api/flights` — lijst met beschikbare vluchtbestanden
 - `GET /api/flights/<naam>` — download één bestand
 

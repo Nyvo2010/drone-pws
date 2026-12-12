@@ -2,6 +2,10 @@
 
 ## Lopend: bosbranddetectie laptopkant (onze scope)
 
+- [x] Hoogtedrempels ook voor aanhoudende bronnen, contrast en nagloeien;
+      onder 5 m blijft detectie actief. Volledige detectiereplay via
+      `python -m sauron.replay --live <vlucht.jsonl>` en regressietests.
+
 - [x] Laag 1: heat point identificatie (MLX90640 32x24, threshold + blobs)
 - [x] Laag 2: classificatie mogelijke bosbrand (delta-T, absolute temp, score)
 - [x] Locatie: AGL = GPS(nu) - GPS(lancering) + pixel -> lat/lon (camera recht omlaag)

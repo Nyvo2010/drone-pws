@@ -1192,7 +1192,9 @@ def test_aanhoudende_zwakke_bron_wordt_een_brand():
     # in beeld zonder één hotspot, omdat de heetste cel onder ambient + 12 C
     # bleef. Zo'n bron blijft wél secondenlang op dezelfde cellen warm. Na
     # een paar frames is dat een brand, ook bij +8 C.
-    mem = persistence.HeatMemory()
+    # Zwakke bronnen krijgen deze gevoeligheid alleen bij bekende hoogte.
+    cfg = DEFAULT.for_agl(30.0)
+    mem = persistence.HeatMemory(cfg)
     frames = [sim.make_frame(ambient=22.0, vlekken=[(16, 12, 30.0, 1.2)],
                              ruis=0.3, seed=i + 1) for i in range(12)]
     _, _, eerste = thermal.find_hotspots(frames[0], DEFAULT,
@@ -1204,7 +1206,7 @@ def test_aanhoudende_zwakke_bron_wordt_een_brand():
                                                      mem.observe(frame))
         for hotspot in hotspots:
             if hotspot.get("persistent"):
-                oordeel = classify.classify_hotspot(hotspot, ambient)
+                oordeel = classify.classify_hotspot(hotspot, ambient, cfg)
                 break
         if oordeel and oordeel["is_fire"]:
             break
@@ -1372,7 +1374,8 @@ def test_nagloeien_houdt_een_afgekoelde_brand_vast():
     oordeel = classify.classify_hotspot(
         {"max_temp": 24.0, "area": 1, "local_delta": 2.0,
          "local_sigma": 0.7, "core_contrast": 0.0,
-         "continuation": True, "persistent": True}, 22.0)
+         "continuation": True, "persistent": True}, 22.0,
+        DEFAULT.for_agl(30.0))
     assert oordeel["is_fire"], oordeel
     assert oordeel["reasons"]["nagloeien"] is True
     # Zonder de hint van een bestaande track is dezelfde cel ruis.
@@ -1394,7 +1397,7 @@ def test_keep_alive_probe_meet_alleen_rond_de_brand():
     assert info["continuation"] and info["persistent"]
     assert abs(info["x"] - 16) <= 2 and abs(info["y"] - 12) <= 2
     assert info["local_delta"] >= 1.0
-    assert classify.classify_hotspot(info, ambient)["is_fire"]
+    assert classify.classify_hotspot(info, ambient, DEFAULT.for_agl(30.0))["is_fire"]
 
 
 def test_pipeline_houdt_brand_vast_met_known():
@@ -1404,7 +1407,7 @@ def test_pipeline_houdt_brand_vast_met_known():
                            ruis=0.25, seed=9)
     zonder = pipeline.detect_event(frame, 52.09, 4.31, 0.0, 10.0, 5.0)
     assert zonder["n_fires"] == 0, zonder["hotspots"]
-    met = pipeline.detect_event(frame, 52.09, 4.31, 0.0, 10.0, 5.0,
+    met = pipeline.detect_event(frame, 52.09, 4.31, 0.0, 35.0, 5.0,
                                 known=[(16, 12)])
     assert met["n_fires"] == 1, met["hotspots"]
     assert met["fires"][0]["reasons"]["nagloeien"] is True
@@ -1414,7 +1417,7 @@ def test_server_houdt_nagloeiende_brand_vast():
     # Eerst heet (bevestigd), daarna nog maar +3 C op dezelfde plek: de
     # track blijft brand en gaat niet "uit beeld" na de grace-periode.
     app = server.App()
-    drone = {"lat": 52.09, "lon": 4.31, "alt_msl": 25.0,
+    drone = {"lat": 52.09, "lon": 4.31, "alt_msl": 40.0,
              "heading_deg": 90.0, "fix": 3}
     heet = sim.make_frame(vlekken=[(16, 12, 250.0, 1.5)], seed=3)
     app.ingest(heet, drone, 10.0)
@@ -1427,7 +1430,76 @@ def test_server_houdt_nagloeiende_brand_vast():
     staat = app.snapshot()
     assert staat["thermal"]["n_fires"] == 1, staat["thermal"]
     assert staat["fires"][0]["reasons"]["nagloeien"] is True
+    assert staat["fires"][0]["observations"] == 8
     app.close()
+
+
+def test_hoogte_drempels_voor_zwakke_en_bestaande_bronnen():
+    velden = ("weak_min_delta_c", "weak_local_delta_c", "weak_min_abs_c",
+              "continue_local_delta_c", "continue_min_delta_c",
+              "fire_contrast_min_delta_c", "fire_contrast_min_abs_c")
+    for veld in velden:
+        waarden = [getattr(DEFAULT.for_agl(h), veld)
+                   for h in (0, 1, 3, 5, 10, 20, 30, 40)]
+        assert waarden == sorted(waarden, reverse=True), (veld, waarden)
+        assert waarden[0] > waarden[-1]
+    for ongeldig in (None, -10, float('nan'), float('inf'), 'onbekend'):
+        assert DEFAULT.for_agl(ongeldig) == DEFAULT
+
+
+def test_echte_brand_detecteert_onder_vijf_meter_met_waarschuwing():
+    # Ook laag moet een echte hete bron door de gehele pipeline komen.
+    frame = sim.make_frame(ambient=8.0, vlekken=[(16, 12, 120.0, 1.5)])
+    for hoogte in (0, 1, 3, 4.99, 5, 15, 30):
+        r = pipeline.detect_event(frame, 52.09, 4.31, 90, 10 + hoogte, 10,
+                                  gps_fix=3, horizontal_accuracy_m=1,
+                                  heading_accuracy_deg=2)
+        assert r['n_fires'] >= 1, hoogte
+        if 0 < hoogte < 5:
+            assert 'detectie actief' in r['height_warning']
+            assert r['fires'][0]['hotspot_lat'] is not None
+
+
+def test_lichaamswarmte_blijft_laag_geen_brand_ook_na_aanhouden():
+    # Een object van 35 C op koude grond mag door aanhoudendheid of
+    # de 2-celroute niet alsnog een brand worden.
+    for hoogte in (None, 0, 1, 3, 5):
+        mem = persistence.HeatMemory()
+        for i in range(16):
+            frame = sim.make_frame(ambient=8, vlekken=[(16, 12, 35, 1.2)],
+                                   ruis=0.2, seed=i)
+            r = pipeline.detect_event(frame, 52.09, 4.31, 0, None, None,
+                                      agl_m=hoogte, persist=mem.observe(frame))
+            assert r['n_fires'] == 0, (hoogte, r['hotspots'])
+    body = dict(max_temp=35, area=2, local_delta=27, core_contrast=0,
+                persistent=True)
+    assert not classify.classify_hotspot(body, 8)['is_fire']
+    # Dit simuleert een verdunde bron, geen bewijs dat warmte vuur is.
+    diluted = dict(max_temp=18, area=1, local_delta=10, core_contrast=0,
+                   persistent=True)
+    assert not classify.classify_hotspot(diluted, 8)['is_fire']
+    assert classify.classify_hotspot(diluted, 8, DEFAULT.for_agl(30))['is_fire']
+
+
+def test_nagloeien_pakt_laag_geen_lauwe_achtergrond_over():
+    bron = dict(max_temp=15, area=1, local_delta=7, local_sigma=0.3,
+                core_contrast=0, persistent=True, continuation=True)
+    assert not classify.classify_hotspot(bron, 8)['is_fire']
+    assert classify.classify_hotspot(bron, 8, DEFAULT.for_agl(30))['is_fire']
+
+
+def test_live_replay_gebruikt_alle_frames_en_slaat_duplicaten_over():
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / 'flight.jsonl'
+        frames = [sim.make_frame(ambient=8, vlekken=[(16, 12, 120, 1.5)],
+                                 seed=i) for i in range(2)]
+        records = [dict(type='ingest', cells=f, agl_m=3, t=100 + i * .25)
+                   for i, f in enumerate((frames[0], frames[0], frames[1]))]
+        path.write_text('\n'.join(json.dumps(r) for r in records), encoding='utf-8')
+        counts = replay.replay_live(path)
+        assert counts['frames'] == 2
+        assert counts['low_fire_frames'] == counts['strong_detected'] == 2
+        assert counts['new_tracks'] == counts['confirmed_tracks'] == 1
 
 
 def test_ontdekking_geeft_ingest_url_terug():

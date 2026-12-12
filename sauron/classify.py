@@ -79,9 +79,8 @@ def classify_hotspot(hotspot, ambient, cfg=DEFAULT):
     groot = hotspot.get("persistent") or groot_genoeg(
         area, max_temp, cfg, ambient, local_delta)
 
-    # Hoofdregel: de sprong boven de omgeving. Onafhankelijk van hoogte,
-    # rook en luchttemperatuur; een vlam die een halve pixel vult zakt in
-    # absolute waarde maar houdt zijn sprong.
+    # Hoofdregel: de sprong boven de omgeving. for_agl verlaagt de grens
+    # bij grotere hoogte, omdat pixelmenging ook het contrast verlaagt.
     vuur_relatief = delta_t >= cfg.fire_delta_c
     # Tweede weg: dichtbij vult de vlam de pixel, dus de absolute waarde is
     # zelf hoog. Vangt een vuur in een veld dat al warm is (lucht 40 C).
@@ -103,6 +102,7 @@ def classify_hotspot(hotspot, ambient, cfg=DEFAULT):
     # ongemeld in beeld. Vanaf 2 cellen met een hete kern is dat een vlam:
     # een steen of dakpan is vlak (core_contrast 0-3 C), een vlam niet.
     vuur_contrast = bool(area >= 2
+                         and max_temp >= cfg.fire_contrast_min_abs_c
                          and local_delta >= cfg.fire_contrast_delta_c
                          and delta_t >= cfg.fire_contrast_min_delta_c
                          and kern)
@@ -115,6 +115,7 @@ def classify_hotspot(hotspot, ambient, cfg=DEFAULT):
     # sprong blijft geeist, zodat een warme vloer (overal even warm) geen
     # melding wordt.
     aanhoudend = bool(hotspot.get("persistent")
+                      and max_temp >= cfg.weak_min_abs_c
                       and delta_t >= cfg.weak_min_delta_c
                       and local_delta >= cfg.weak_local_delta_c)
     # Zesde weg: een al gemeten brand die op dezelfde plek blijft nagloeien.
@@ -126,6 +127,7 @@ def classify_hotspot(hotspot, ambient, cfg=DEFAULT):
     # die hint wordt dezelfde cel nog steeds als ruis beoordeeld.
     local_sigma = hotspot.get("local_sigma")
     nagloeit = bool(hotspot.get("continuation")
+                    and delta_t >= cfg.continue_min_delta_c
                     and local_delta >= cfg.continue_local_delta_c
                     and (local_delta / max(local_sigma or 0.0, 0.1))
                     >= cfg.continue_local_z)
