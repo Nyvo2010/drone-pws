@@ -14,6 +14,8 @@
 - [x] Pollingnaad voor ESP32-gateway (`/api/data` + `/api/gps`, alles over WiFi)
 - [x] GPS-status en nauwkeurigheid (fix, sats, hAcc/vAcc/sAcc/headAcc/pDOP)
       in State + `/api/state`
+- [x] Offline kaart van Arnhem en Elst rechtsonder met live dronepositie,
+      GPS-onzekerheid, regioweergave en straatniveau.
 - [x] Brand-tracking: stabiele ID's, laatste meting, uit/terug in beeld zonder duplicaten
 - [x] Vluchtlogging: JSONL per vlucht, alle logs + brandinfo, /api/flights download
 - [x] Header: Sauron, verbonden ja/nee, nieuwe-vlucht-knop die alles reset
@@ -126,6 +128,13 @@
 
 ## Veldtest-checklist (morgen)
 
+- [x] RGB-diagnose via USB/UART: echte JPEG-opnametest voor WiFi, `CAMTEST`
+      voor een binaire foto via de kabel, en maximaal drie startpogingen.
+- [x] RGB-camera via USB bevestigd na modulewissel: OV3660 (PID 0x3660),
+      vijf geldige VGA-opstartframes en drie verschillende JPEG-foto's via
+      COM17/CAMTEST. Dezelfde firmware gaf met de eerdere OV5640 geen frames.
+- [ ] WiFi-stream met de nieuwe OV3660 bevestigen; USB-opnamen zijn geslaagd,
+      maar bewijzen de MJPEG-overdracht via poort 81 nog niet.
 - [ ] Laptop verbinden met WiFi-AP `BosbrandDrone` (192.168.4.1)
 - [ ] `python3 dashboard.py` starten; LAN-IP uit de startup-regel noteren
 - [ ] Controleren dat het dashboard `/api/data` (4 Hz) en `/api/gps` (1 Hz) pollt
@@ -144,7 +153,6 @@
 ## Buiten de software-scope
 
 - [ ] Vluchtbesturing / autonoom vliegen
-- [ ] Kaartweergave (Leaflet); het dashboard zelf is onze scope
 
 ## Laatste controle (11 nov)
 

@@ -39,7 +39,7 @@ from sauron.sim import make_frame
 LOG = logging.getLogger("sauron.dashboard")
 
 # Vaste demo-telemetrie: 25 m MSL, gelanceerd vanaf 10 m -> AGL 15 m.
-DRONE = {"lat": 52.090000, "lon": 4.310000, "alt_msl": 25.0,
+DRONE = {"lat": 51.9242371, "lon": 5.8587643, "alt_msl": 25.0,
          "heading_deg": 90.0, "heading_source": "demo",
          "heading_acc_deg": 2.0, "speed_mps": 8.3,
          "speed_acc_mps": 0.05, "h_acc_m": 1.5, "v_acc_m": 3.0,
@@ -347,12 +347,14 @@ def esp32_loop(app, base_url=esp32.DEFAULT_BASE_URL, interval=0.25,
         # weg zodra een antwoord van het bord even op zich laat wachten.
         volgende = max(volgende + interval, time.monotonic())
 
+        vers = None
         if teller % 4 == 0:
+            gevraagd = time.monotonic()
             vers = client.gps()
             if vers is not None:
                 # Onthou wanneer deze positie binnenkwam: een positie die
                 # seconden oud is mag geen coördinaten meer opleveren.
-                gps, gps_tijd = vers, time.monotonic()
+                gps, gps_tijd = vers, gevraagd
         teller += 1
 
         if teller % 40 == 0:
@@ -368,8 +370,12 @@ def esp32_loop(app, base_url=esp32.DEFAULT_BASE_URL, interval=0.25,
         start = time.monotonic()
         data = client.data()
         latentie = (time.monotonic() - start) * 1000.0
+        gps_velden = esp32.gps_velden(
+            gps_nu, cache_age_s=time.monotonic() - gps_tijd if gps_tijd is not None else 0)
 
         if data is None:
+            if vers is not None:
+                app.note_link(drone=gps_velden)
             gemist += 1
             frames_fout += 1
             resultaten.append(0)
@@ -396,17 +402,14 @@ def esp32_loop(app, base_url=esp32.DEFAULT_BASE_URL, interval=0.25,
                          base_url)
             continue
 
-        # Leeftijd van de positie, alleen als die uit de 1 Hz-/api/gps
-        # komt: een `drone`-blok in /api/data is per frame vers.
-        vers_drone = isinstance(data.get("drone"), dict) and bool(data["drone"])
-        gps_leeftijd = None
-        if not vers_drone and gps_tijd is not None:
-            gps_leeftijd = round(time.monotonic() - gps_tijd, 1)
+        body = esp32.parse_data(data, gps_velden)
+        drone = (body.get("drone") or {}) if body else gps_velden
+        gps_leeftijd = drone.get("age_s")
         link = _link_regel(latentie, interval, frames_fout, frames_ok,
                            resultaten, gps_leeftijd)
 
-        body = esp32.parse_data(data, gps_nu)
         if body is None:
+            app.note_link(link=link, drone=gps_velden)
             # Geen (vers) warmtebeeld. De reden komt van het bord zelf
             # (/api/status): "mlx90640_not_found" is een andere storing dan
             # een afgekapt frame, en de operator moet dat verschil zien.
@@ -417,10 +420,6 @@ def esp32_loop(app, base_url=esp32.DEFAULT_BASE_URL, interval=0.25,
                 # MLX90640). Zonder note_link zei het dashboard "niet
                 # verbonden" en was de GPS onzichtbaar, terwijl /api/gps elk
                 # frame netjes antwoordde.
-                gps_velden = esp32.gps_velden(gps_nu)
-                gps_velden["age_s"] = (round(time.monotonic() - gps_tijd, 1)
-                                        if gps_tijd is not None else None)
-                app.note_link(link=link, drone=gps_velden)
                 if app.state.thermal_fault != storing:
                     storing = app.state.thermal_fault
                     st.add_log("warmtecamera: geen beeld (%s)" % storing)
@@ -458,10 +457,6 @@ def esp32_loop(app, base_url=esp32.DEFAULT_BASE_URL, interval=0.25,
                 if data.get(sleutel) is not None}
         if gps is not None:
             meta["gps"] = gps
-
-        if gps_leeftijd is not None:
-            body["drone"] = dict(body.get("drone") or {},
-                                 age_s=gps_leeftijd)
 
         # Oriëntatie op één plek: het beeld zoals de operator meekijkt, vóór
         # detectie én weergave. Zo blijven kaders en coördinaten consistent.

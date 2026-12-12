@@ -71,6 +71,20 @@ af. Het vluchtbestand wordt gewoon in `logs/` bewaard en bevat de
 vluchtnaam in `flight_start` (en `flight_end`); daarna komt het startscherm
 terug en zijn alle live-data gereset.
 
+Rechtsonder volgt de **dronepositie** de GPS-ontvanger op een offline
+topografische kaart van Arnhem en Elst. Met **regio** zie je beide plaatsen.
+Met **volg drone** ga je terug naar de actuele positie op straatniveau.
+De stip staat op de ontvangen coördinaten. De cirkel en de waarde in meters
+tonen de geschatte horizontale GPS-onzekerheid. Bij ontbrekende nauwkeurigheid
+of meer dan 10 m onzekerheid kleurt de stip oranje. Bij verlies van de fix
+of een positie ouder dan 3 seconden verdwijnt hij. Buiten het kaartgebied
+blijven de verse coördinaten leesbaar.
+
+De kaart werkt zonder internet op het WiFi-netwerk van de drone. De lokale
+uitsnede van de BRT Achtergrondkaart is omgezet naar WebP.
+[Kadaster via PDOK](https://www.pdok.nl/introductie/-/article/basisregistratie-topografie-achtergrondkaarten-brt-a-) ·
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
 Voor een testvlucht kun je bij het starten optioneel de bekende brandlocatie
 invullen als decimale breedtegraad en lengtegraad, bijvoorbeeld
 `51.909771, 5.827337`. Het vluchtbestand markeert de testvlucht en bewaart

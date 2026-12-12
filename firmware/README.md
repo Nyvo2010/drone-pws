@@ -116,6 +116,22 @@ python dashboard.py
 
 ## Betrouwbaarheid
 
+- Voor WiFi start neemt de camera vijf JPEG-frames op. De seriele monitor
+  (115200 baud) toont per frame formaat/grootte en `RGB self-test: PASS/FAIL`.
+  Camera-initialisatie of een mislukte opnametest krijgt maximaal drie pogingen;
+  de driver wordt alleen voor de start van de HTTP-servers opnieuw gestart.
+  De tweede poging gebruikt QVGA, 10 MHz en een enkele framebuffer met de
+  standaard sensortiming; de derde gebruikt bovendien DRAM in plaats van PSRAM.
+  In beide herstelstanden wordt directe PSRAM-DMA uitgeschakeld indien actief.
+- Via de USB/UART-kabel kan `CAMTEST` gevolgd door newline een echte opname
+  opvragen, zonder WiFi-verbinding van de pc. Het antwoord is een ASCII-regel
+  `RGB_JPEG <bytes> <breedte> <hoogte>`, exact dat aantal binaire JPEG-bytes,
+  en daarna `RGB_END`. Lees de payload op lengte, niet per regel. Dit is een
+  diagnosefunctie, geen USB-webcam. `RGB_ERROR` geeft een mislukte opname aan.
+- De opstartlog vermeldt de resetreden en sensor-PID. Een succesvolle
+  USB-opname bewijst de camera/uitlezing; WiFi-streaming moet daarna apart
+  worden gecontroleerd. De kabel moet als CH340-seriele poort zichtbaar zijn;
+  alleen een brandende voedings-led is hiervoor niet voldoende.
 - GPS-UART wordt vóór de blokkerende thermische read leeggemaakt.
 - MLX90640-herinitialisatie test alleen adres `0x33` met 20 ms timeout; er is
   geen scan van alle 126 I²C-adressen meer.

@@ -7,6 +7,45 @@
 > lanceerpunt, niet boven wisselend terrein. Standaard pollt de laptop de
 > ESP32; `--ingest-mode post` kiest de alternatieve POST-route.
 
+## GPS-kaart Arnhem en Elst
+
+De geïntegreerde firmware bewaart NAV-PVT-lat/lon als `double` en stuurt
+zeven decimalen via zowel `/api/data` als `/api/gps`. Een `float` verliest
+rond 52° noorderbreedte al een deel van de oorspronkelijke E7-coördinaat.
+De horizontale onzekerheid in meters komt apart uit UBX hAcc.
+
+`web/arnhem-elst.mbtiles` bevat de Kadaster BRT Achtergrondkaart, laag
+`standaard`, in EPSG:3857 op zoomniveaus 10–15. De uitsnede loopt van
+5.755° tot 6.035° oosterlengte en 51.868° tot 52.055° noorderbreedte.
+Leaflet projecteert WGS84-lat/lon rechtstreeks op dit tegelraster. De server
+vertaalt XYZ-rij `y` naar MBTiles-rij `2**z - 1 - y`. De metadata in het
+bestand bevatten ook de bron en de grenzen. [PDOK WMTS](https://service.pdok.nl/kadaster/brt-achtergrondkaart/wmts/v2_0?SERVICE=WMTS&REQUEST=GetCapabilities)
+
+## RGB testen zonder WiFi
+
+De CH340 USB/UART-verbinding ondersteunt geen USB-webcamprotocol. Gebruik
+115200 baud en de firmware-opnametest: vijf JPEG-frames voor de WiFi-start,
+of `CAMTEST\n` voor een foto (`RGB_JPEG <bytes> <breedte> <hoogte>`, daarna
+exact die hoeveelheid binaire bytes, gevolgd door `RGB_END`). Seriele
+sensorherkenning of `esp_camera_init() == ESP_OK` bewijst alleen dat de
+configuratie slaagt; zonder een geldig opgenomen JPEG-frame is RGB niet
+bewezen. De oude tekst `Camera Ready` werd zelfs bij een init-fout geprint.
+De firmware maakt cameraReady nu afhankelijk van de opnametest.
+
+Als opname ook op QVGA/10 MHz met een DRAM-framebuffer faalt, geven
+sensor-PID en VSYNC/HREF-signalen aanvullende diagnose. Dat bewijst nog
+geen defecte sensor of brownout: controleer eerst de cameraflatkabel en
+voeding, en herhaal de kabeltest. Een USB-test valideert niet de latere
+WiFi-overdracht of de werkelijk haalbare stream-fps.
+
+De vervangende cameramodule is een OV3660 (PID `0x3660`), geen OV5640.
+Met dezelfde firmware en pinconfiguratie slaagde die direct in vijf
+JPEG-opstartopnamen op 640x480 en drie verschillende `CAMTEST`-foto's via
+USB, ook nadat de WiFi-AP en MLX90640 waren gestart. De eerdere OV5640
+werd wel herkend maar leverde geen frames. De modulewissel bewijst dat
+de huidige bord-/firmwarecombinatie met de OV3660 kan opnemen; hij bewijst
+niet op zichzelf dat de eerdere OV5640 defect is of WiFi-streaming slaagt.
+
 ## Projectoverzicht
 
 - Projectnaam: Bosbrand detectie drone

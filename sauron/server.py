@@ -5,9 +5,11 @@ internet nodig. Alle REKENKRACHT staat op de laptop: de ESP32 en FC
 leveren alleen ruwe data aan; pipeline.detect_event draait hier.
 
 Routes:
-- GET  /                  dashboard (web/index.html, één bestand)
+- GET  /                  dashboard (web/index.html)
+- GET  /map/<z>/<x>/<y>.webp  lokale Kadaster-kaarttegels
 - GET  /api/state         JSON-snapshot (drone, branden, logs, vlucht)
 - GET  /api/frame         thermisch frame voor het canvas (768 floats)
+- GET  /api/rgb           MJPEG van de ingestelde ESP32 via localhost
 - POST /api/ingest        naad voor de ESP32/FC-forwarder
 - POST /api/start-flight  start een gelogde vlucht (body: {"name": "..."})
 - POST /api/stop-flight   sluit de vlucht af en bewaart het logbestand
@@ -29,12 +31,16 @@ import errno
 import json
 import logging
 import math
+import re
 import socket
+import sqlite3
 import threading
 import time
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
+from urllib.request import urlopen
 
 from . import autonomy, discover, esp32, geo, gps_nmea, pipeline, thermal
 from .config import DEFAULT
@@ -60,6 +66,12 @@ def _reference_fire(value):
     return {"lat": lat, "lon": lon}
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+MAP_DB = (WEB_DIR / "arnhem-elst.mbtiles").as_uri() + "?mode=ro"
+WEB_ASSETS = {
+    "/flight-map.js": "text/javascript",
+    "/leaflet/leaflet.js": "text/javascript",
+    "/leaflet/leaflet.css": "text/css",
+}
 with open(WEB_DIR / "index.html", "rb") as _f:
     _INDEX = _f.read()  # één keer laden: dashboard verandert niet tijdens vlucht
 
@@ -259,8 +271,9 @@ class App:
                                        ("hdop", "fc_hdop"),
                                        ("pdop", "fc_pdop"),
                                        ("age_s", "gps_age_s")):
-                if drone and drone.get(sleutel) is not None:
-                    setattr(st, attribuut, drone[sleutel])
+                # Eén GPS-meting: combineer nooit een nieuwe fix of lengtegraad
+                # met een breedtegraad of nauwkeurigheid uit een oudere meting.
+                setattr(st, attribuut, drone.get(sleutel) if drone else None)
             if link is not None:
                 st.link = dict(link)
             st.last_update = time.time()
@@ -432,9 +445,14 @@ class App:
         # binnen, terwijl de firmware-docs hem juist aanraden.
         nmea = _first(body, "nmea", "nmea_lines")
         if isinstance(nmea, str) and nmea.strip():
-            for sleutel, waarde in gps_nmea.parse_nmea_block(nmea).items():
+            parsed = gps_nmea.parse_nmea_block(nmea)
+            if drone["lat"] is None or drone["lon"] is None:
+                drone["lat"], drone["lon"] = parsed.get("lat"), parsed.get("lon")
+            for sleutel, waarde in parsed.items():
                 if drone.get(sleutel) is None:
                     drone[sleutel] = waarde
+        if ruw.get("location_valid") is False:
+            drone["lat"], drone["lon"] = None, None
 
         launch = _first(body, "gps_alt_launch", "alt_launch", "launch_alt_msl")
         if launch is not None and self._launch_alt is None:
@@ -718,8 +736,22 @@ class App:
         helemaal stopt (de watchdog hoeft dan niet elk frame te wachten).
         """
         with self._lock:
-            self.state.fires = self.tracker.snapshot(time.time())
-            return self.state.public_dict()
+            now = time.time()
+            self.state.fires = self.tracker.snapshot(now)
+            snapshot = self.state.public_dict()
+            # Resterende geldigheid op de serverklok, ook als alleen het
+            # dashboard nog antwoordt en de telemetrie is stilgevallen.
+            remaining = 0.0
+            if self.state.last_update is not None:
+                try:
+                    age = float(self.state.gps_age_s or 0)
+                    if math.isfinite(age) and age >= 0:
+                        remaining = self.cfg.max_position_age_s - age - max(
+                            0.0, now - self.state.last_update)
+                except (TypeError, ValueError):
+                    pass
+            snapshot["drone"]["position_ttl_s"] = max(0.0, remaining)
+            return snapshot
 
     def frame_payload(self):
         """Thread-veilige kopie voor GET /api/frame (afgerond = kleiner)."""
@@ -768,13 +800,62 @@ def make_handler(app):
         def _send_json(self, obj):
             self._send(json.dumps(obj))
 
+        def _rgb_stream(self):
+            # Browser requests stay on localhost; Python makes the LAN request.
+            # Use only the configured source, never a URL supplied by a client.
+            try:
+                upstream = urlopen(app.state.rgb_url, timeout=4)
+            except (OSError, ValueError) as exc:
+                _LOG.debug("RGB-bron niet bereikbaar: %s", exc)
+                self.send_error(502, "RGB-stream niet bereikbaar")
+                return
+            with upstream:
+                content_type = upstream.headers.get("Content-Type", "")
+                if not content_type.lower().startswith("multipart/x-mixed-replace"):
+                    self.send_error(502, "RGB-bron levert geen MJPEG")
+                    return
+                self.connection.settimeout(4)
+                self.send_response(200)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                try:
+                    while True:
+                        # read1 forwards available bytes immediately, including
+                        # small JPEGs; read(size) can wait for many whole frames.
+                        chunk = upstream.read1(16384)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                except OSError:
+                    pass  # Lost WiFi or closed browser: close upstream too.
+                finally:
+                    self.close_connection = True
+
         def do_GET(self):
             if self.path == "/" or self.path.startswith("/?"):
                 self._send(_INDEX, "text/html; charset=utf-8")
+            elif self.path in WEB_ASSETS:
+                self._send((WEB_DIR / self.path[1:]).read_bytes(), WEB_ASSETS[self.path])
+            elif tile := re.fullmatch(r"/map/(1[0-5])/([0-9]{1,5})/([0-9]{1,5})\.webp", self.path):
+                z, x, y = map(int, tile.groups())
+                # XYZ telt vanaf het noorden, MBTiles vanaf het zuiden.
+                with closing(sqlite3.connect(MAP_DB, uri=True)) as db:
+                    row = db.execute(
+                        "SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?",
+                        (z, x, (1 << z) - 1 - y)).fetchone()
+                if row is None:
+                    self.send_error(404, "buiten kaartgebied")
+                else:
+                    self._send(row[0], "image/webp", {"Cache-Control": "public, max-age=86400"})
             elif self.path == "/api/state":
                 self._send_json(app.snapshot())
             elif self.path == "/api/frame":
                 self._send_json(app.frame_payload())
+            elif self.path == "/api/rgb":
+                self._rgb_stream()
             elif self.path == "/api/flights":
                 self._send_json({"flights": app.list_flights()})
             elif self.path.startswith("/api/flights/"):

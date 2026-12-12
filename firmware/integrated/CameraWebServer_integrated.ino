@@ -4,6 +4,9 @@
 #include <Arduino.h>
 #include "esp_camera.h"
 #include "esp_timer.h"
+#include "esp_system.h"
+#include "esp_log.h"
+#include "driver/gpio.h"
 #include <WiFi.h>
 #include "esp_wifi.h"
 #include <TinyGPSPlus.h>
@@ -135,7 +138,8 @@ static bool startWiFiAccessPoint() {
   Serial.println(ssid);
   Serial.print("Password: ");
   Serial.println(password);
-  Serial.print("Camera Ready! Use 'http://");
+  Serial.print(cameraReady ? "Camera ready. Use 'http://" :
+                            "Camera unavailable. Diagnostics: 'http://");
   Serial.print(WiFi.softAPIP());
   Serial.println("' to connect");
   return true;
@@ -209,7 +213,6 @@ static void gpsHandleUbxMessage() {
     return;
   }
 
-  sauronMarkGpsFresh();
   const uint8_t *payload = gpsUbxBuffer;
   gpsState.fixType = payload[20];
   // Alleen 3 (3D) en 4 (GNSS+dead reckoning) bevatten een positie met
@@ -469,7 +472,7 @@ static esp_err_t streamHandler(httpd_req_t *request) {
   }
   streamFpsWindowStartedMs = streamStartMs;
   streamFpsWindowFrames = 0;
-  sensor_t *sensor = esp_camera_sensor_get();
+  sensor_t *sensor = cameraReady ? esp_camera_sensor_get() : nullptr;
   if (sensor == nullptr) {
     httpd_resp_set_status(request, "503 Service Unavailable");
     return httpd_resp_sendstr(request, "Camera unavailable");
@@ -832,10 +835,71 @@ static void startCameraServer() {
   }
 }
 
+// Test actual captures before WiFi starts; sensor detection alone is insufficient.
+static bool cameraCaptureTest() {
+  unsigned int good = 0;
+  for (unsigned int i = 0; i < 5; ++i) {
+    camera_fb_t *frame = esp_camera_fb_get();
+    const bool valid = frame && frame->format == PIXFORMAT_JPEG &&
+      frame->len >= 4 && frame->buf[0] == 0xff && frame->buf[1] == 0xd8 &&
+      frame->buf[frame->len - 2] == 0xff && frame->buf[frame->len - 1] == 0xd9;
+    Serial.printf("RGB test %u: %s (%u bytes, %ux%u)\n", i + 1,
+                  valid ? "PASS" : "FAIL",
+                  frame ? static_cast<unsigned int>(frame->len) : 0,
+                  frame ? static_cast<unsigned int>(frame->width) : 0,
+                  frame ? static_cast<unsigned int>(frame->height) : 0);
+    if (frame) esp_camera_fb_return(frame);
+    if (valid) ++good;
+    else break;  // A capture timeout already waited for the driver deadline.
+  }
+  Serial.printf("RGB self-test: %s (%u/5 JPEG frames, before WiFi)\n",
+                good == 5 ? "PASS" : "FAIL", good);
+  return good == 5;
+}
+
+// CAMTEST returns one length-prefixed JPEG over the CH340 UART, without WiFi.
+// Only loop() writes the binary payload, so GPS logs cannot split it.
+static void cameraSerialCommand() {
+  static char command[16] = {};
+  static size_t length = 0;
+  while (Serial.available()) {
+    const char c = static_cast<char>(Serial.read());
+    if (c == '\r') continue;
+    if (c != '\n') {
+      if (length < sizeof(command) - 1) command[length++] = c;
+      continue;
+    }
+    command[length] = '\0';
+    length = 0;
+    if (strcmp(command, "CAMTEST") != 0) continue;
+    if (!cameraReady) {
+      Serial.println("RGB_ERROR camera not ready; see startup capture test");
+      continue;
+    }
+    camera_fb_t *frame = esp_camera_fb_get();
+    if (!frame) {
+      Serial.println("RGB_ERROR capture failed");
+      continue;
+    }
+    Serial.printf("RGB_JPEG %u %u %u\n",
+                  static_cast<unsigned int>(frame->len),
+                  static_cast<unsigned int>(frame->width),
+                  static_cast<unsigned int>(frame->height));
+    Serial.write(frame->buf, frame->len);
+    Serial.println("\nRGB_END");
+    esp_camera_fb_return(frame);
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   Serial.setDebugOutput(true);
   Serial.println();
+  Serial.printf("Reset reason: %d; USB command: CAMTEST\n",
+                static_cast<int>(esp_reset_reason()));
+  esp_log_level_set("cam_hal", ESP_LOG_INFO);
+  esp_log_level_set("ll_cam", ESP_LOG_INFO);
+  esp_log_level_set("camera", ESP_LOG_INFO);
 
   camera_config_t config = {};
   config.ledc_channel = LEDC_CHANNEL_0;
@@ -866,27 +930,80 @@ void setup() {
   // Detailed scenes at high quality can exceed the driver's default buffer.
   config.jpeg_buffer_size = hasPsram ? 160 * 1024 : 64 * 1024;
   // With PSRAM, keep a buffer for capture, one ready, and one being sent.
-  config.fb_count = hasPsram ? 3 : 2;
+  config.fb_count = hasPsram ? 3 : 1;
 
 #if defined(CAMERA_MODEL_ESP_EYE)
   pinMode(13, INPUT_PULLUP);
   pinMode(14, INPUT_PULLUP);
 #endif
 
-  // camera init
-  esp_err_t err = esp_camera_init(&config);
-  if (err != ESP_OK) {
-    Serial.printf("Camera init failed with error 0x%x; WiFi-only mode\n", err);
+  // Give sensor power time to settle; retry transient startup failures before
+  // any HTTP task can access the driver. Never deinit a live streaming camera.
+  delay(300);
+  for (unsigned int attempt = 1; attempt <= 3; ++attempt) {
+    if (attempt > 1) {
+      // Conservative recovery: less data, one buffer and driver-default PLL.
+      // The final attempt also isolates PSRAM/DMA from the capture path.
+      config.xclk_freq_hz = 10000000;
+      config.frame_size = FRAMESIZE_QVGA;
+      config.jpeg_quality = 32;
+      config.fb_count = 1;
+      config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
+      config.jpeg_buffer_size = 64 * 1024;
+      config.fb_location = attempt == 3 ? CAMERA_FB_IN_DRAM : config.fb_location;
+    }
+    esp_err_t err = esp_camera_init(&config);
+    if (err == ESP_OK) {
+      if (attempt > 1 && esp_camera_get_psram_mode()) {
+        err = esp_camera_set_psram_mode(false);
+      }
+    }
+    if (err == ESP_OK) {
+      sensor_t *sensor = esp_camera_sensor_get();
+      Serial.printf("RGB sensor PID: 0x%04x; PSRAM: %s; DMA: %s; attempt %u\n",
+                    sensor->id.PID, hasPsram ? "yes" : "no",
+                    esp_camera_get_psram_mode() ? "PSRAM" : "internal", attempt);
+      if (attempt == 1) configureStreamSensorTiming(sensor);
+    }
+    if (err == ESP_OK && cameraCaptureTest()) {
+      cameraReady = true;
+      streamJpegQuality = config.jpeg_quality;
+      break;
+    }
+    Serial.printf("Camera startup attempt %u failed: %s (0x%x)\n",
+                  attempt, err == ESP_OK ? "JPEG capture failed" : esp_err_to_name(err), err);
+    if (err == ESP_OK) {
+      unsigned int vsyncEdges = 0, hrefEdges = 0;
+      int vsync = gpio_get_level(static_cast<gpio_num_t>(VSYNC_GPIO_NUM));
+      int href = gpio_get_level(static_cast<gpio_num_t>(HREF_GPIO_NUM));
+      const uint32_t started = millis();
+      while (millis() - started < 100) {
+        const int v = gpio_get_level(static_cast<gpio_num_t>(VSYNC_GPIO_NUM));
+        const int h = gpio_get_level(static_cast<gpio_num_t>(HREF_GPIO_NUM));
+        if (v != vsync) ++vsyncEdges;
+        if (h != href) ++hrefEdges;
+        vsync = v;
+        href = h;
+        delayMicroseconds(2);
+      }
+      Serial.printf("RGB signals (100ms): VSYNC edges=%u HREF edges=%u\n",
+                    vsyncEdges, hrefEdges);
+    }
+    esp_camera_deinit();
+    if (attempt < 3) delay(500);
+  }
+  if (!cameraReady) {
+    Serial.println("RGB FAILED: check camera ribbon/power; telemetry remains available");
   } else {
-    cameraReady = true;
     sensor_t *s = esp_camera_sensor_get();
+    Serial.printf("RGB sensor PID: 0x%04x; PSRAM: %s\n", s->id.PID,
+                  hasPsram ? "yes" : "no");
     // initial sensors are flipped vertically and colors are a bit saturated
     if (s->id.PID == OV3660_PID) {
       s->set_vflip(s, 1);        // flip it back
       s->set_brightness(s, 1);   // up the brightness just a bit
       s->set_saturation(s, -2);  // lower the saturation
     }
-    configureStreamSensorTiming(s);
 #if defined(CAMERA_MODEL_M5STACK_WIDE) || defined(CAMERA_MODEL_M5STACK_ESP32CAM)
     s->set_vflip(s, 1);
     s->set_hmirror(s, 1);
@@ -921,6 +1038,7 @@ void setup() {
 }
 
 void loop() {
+  cameraSerialCommand();
   // Maak de UART eerst leeg. Een MLX90640-read kan tientallen milliseconden
   // duren; GPS erna lezen veroorzaakte overflow en verloren NAV-PVT-pakketten.
   while (gpsSerial.available() > 0) {
@@ -1001,8 +1119,8 @@ void loop() {
     const bool headingValid = gpsState.groundSpeedMmS >= 500 &&
                               gpsState.headingAccuracyE5 <= 3000000UL;
     sauronSetGps(
-      gpsState.latitudeE7 / 10000000.0f,
-      gpsState.longitudeE7 / 10000000.0f,
+      gpsState.latitudeE7 / 10000000.0,
+      gpsState.longitudeE7 / 10000000.0,
       gpsState.altitudeMm / 1000.0f,
       headingValid ? gpsState.headingE5 / 100000.0f : NAN,
       gpsState.groundSpeedMmS / 1000.0f,
@@ -1014,7 +1132,7 @@ void loop() {
       gpsState.verticalAccuracyMm / 1000.0f,
       gpsState.speedAccuracyMmS / 1000.0f,
       gpsState.headingAccuracyE5 / 100000.0f,
-      headingValid ? "course" : nullptr);
+      headingValid ? "course" : nullptr, gpsState.updatedAtMs);
   } else if (ubxCurrent) {
     // Een actuele 2D/ongeldige UBX-fix mag niet door een NMEA-cache ineens
     // als 3D worden gepubliceerd. Houd diagnostiek, maar wis de positie.
@@ -1025,10 +1143,10 @@ void loop() {
       gpsState.horizontalAccuracyMm / 1000.0f,
       gpsState.verticalAccuracyMm / 1000.0f,
       gpsState.speedAccuracyMmS / 1000.0f,
-      gpsState.headingAccuracyE5 / 100000.0f, nullptr);
+      gpsState.headingAccuracyE5 / 100000.0f, nullptr, gpsState.updatedAtMs);
   } else if (nmeaFresh && gps.location.isUpdated()) {
-    const float lat = static_cast<float>(gps.location.lat());
-    const float lon = static_cast<float>(gps.location.lng());
+    const double lat = gps.location.lat();
+    const double lon = gps.location.lng();
     const float altitude = gps.altitude.isValid()
                              ? static_cast<float>(gps.altitude.meters())
                              : NAN;
@@ -1046,15 +1164,15 @@ void loop() {
                          : NAN;
     sauronSetGps(lat, lon, altitude, heading, speed, 3, satellites, hdop,
                  NAN, NAN, NAN, NAN, NAN,
-                 isfinite(heading) ? "course" : nullptr);
-    sauronMarkGpsFresh();
+                 isfinite(heading) ? "course" : nullptr,
+                 millis() - gps.location.age());
   } else if (!sauronGpsIsFresh(2000UL)) {
     // Keep status and satellite count visible until a valid position is available.
     sauronSetGps(
       NAN, NAN, NAN, NAN, NAN, 0,
       gps.satellites.isValid() ? static_cast<int>(gps.satellites.value()) : -1,
       gps.hdop.isValid() ? static_cast<float>(gps.hdop.hdop()) : NAN,
-      NAN, NAN, NAN, NAN, NAN, nullptr);
+      NAN, NAN, NAN, NAN, NAN, nullptr, 0);
   }
 
   // Thermisch pas na GPS-parsing; de vergrote UART-buffer vangt bytes op die

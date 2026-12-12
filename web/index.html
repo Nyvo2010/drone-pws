@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0b0b0d">
 <title>Sauron — bosbranddetectie</title>
+<link rel="stylesheet" href="/leaflet/leaflet.css">
 <style>
   :root {
     --bg: #0b0b0d;
@@ -231,7 +232,7 @@
     flex: 1 1 0;
     min-height: 0;
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1.05fr) minmax(0, .85fr) minmax(260px, 1fr);
     gap: 10px;
   }
 
@@ -651,10 +652,28 @@
     border-radius: 2px;
   }
 
+  #flight-map { flex: 1; min-height: 0; background: var(--panel2); }
+  .map-readout {
+    display: grid;
+    gap: 2px;
+    padding: 5px 10px;
+    border-top: 1px solid var(--hair);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+  }
+  #map-position { color: var(--ink); }
+  #map-state { color: var(--body); }
+  #map-state.uncertain { color: var(--warning); }
+  #flight-map .leaflet-control-attribution { font-size: 10px; }
+
   /* ---------- responsive ---------- */
   @media (max-width: 1100px) {
-    .resultrow { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-    .logs { grid-column: 1 / -1; }
+    main { overflow-y: auto; }
+    .resultrow {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-rows: repeat(2, minmax(185px, 1fr));
+      min-height: 380px;
+    }
   }
 
   @media (max-width: 760px) {
@@ -671,6 +690,7 @@
     .fires { min-height: 340px; }
     .telemetry { min-height: 320px; }
     .logs { min-height: 240px; }
+    .map-panel { height: 260px; }
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -833,11 +853,25 @@
           <div class="log-box" id="log-box"></div>
         </div>
       </section>
+
+      <section class="panel map-panel" aria-labelledby="map-title">
+        <div class="phead">
+          <span class="label" id="map-title"><span class="br">[+]</span> dronepositie</span>
+          <button class="btn" id="map-view" type="button" disabled>[regio]</button>
+        </div>
+        <div id="flight-map" aria-label="Kaart van Arnhem en Elst"></div>
+        <div class="map-readout">
+          <span id="map-position" hidden></span>
+          <span id="map-state" role="status">Wachten op GPS-fix</span>
+        </div>
+      </section>
     </div>
     </div>
   </main>
 </div>
 
+<script src="/leaflet/leaflet.js"></script>
+<script src="/flight-map.js"></script>
 <script>
 (() => {
   "use strict";
@@ -1222,6 +1256,7 @@
   let rgbStop = null;
   let rgbObjectUrl = null;
   let rgbFrameAt = 0;
+  let rgbConnectAt = 0;
   let rgbPending = null;    // nieuwste ontvangen frame, nog niet getekend
   let rgbRendered = null;   // laatst getekende frame
   // Elke herverbinding kost op de ESP32 een socket (de httpd heeft er zeven
@@ -1253,7 +1288,9 @@
   }
 
   async function rgbPump(url, signal) {
-    const res = await fetch(url, { cache: "no-store", signal });
+    // The local server forwards the configured ESP32 stream. This keeps the
+    // browser request on the dashboard origin instead of a private LAN origin.
+    const res = await fetch("/api/rgb", { cache: "no-store", signal });
     if (!res.ok || !res.body) throw new Error("stream " + res.status);
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -1295,6 +1332,7 @@
     if (!url) return;
     if (rgbStop && url === rgbUrl) return;
     rgbUrl = url;
+    rgbConnectAt = Date.now();
     $("rgb-url").textContent = url.replace(/^https?:\/\//, "");
     if (rgbStop) rgbStop();
     const controle = new AbortController();
@@ -1348,9 +1386,9 @@
   // het tabblad op de achtergrond staat (daar heeft niemand beeld aan en
   // elke poging kost het bord een socket).
   setInterval(() => {
-    if (!rgbUrl || !rgbFrameAt) return;
+    if (!rgbUrl) return;
     if (document.hidden) return;
-    if (Date.now() - rgbFrameAt <= 4000) return;
+    if (Date.now() - Math.max(rgbFrameAt, rgbConnectAt) <= 4000) return;
     if (Date.now() - rgbLastRestart < rgbBackoff) return;
     rgbLastRestart = Date.now();
     rgbBackoff = Math.min(rgbBackoff * 2, 15000);
@@ -1512,7 +1550,7 @@
       : fmt(Number(d.speed_mps) * 3.6, 1);
 
     $("d-pos").textContent = (d.lat != null && d.lon != null)
-      ? `${Number(d.lat).toFixed(5)}, ${Number(d.lon).toFixed(5)}`
+      ? `${Number(d.lat).toFixed(7)}, ${Number(d.lon).toFixed(7)}`
       : "—";
     $("d-heading").textContent = d.heading_deg == null
       ? "— (hover: GPS-koers ongeldig)"
@@ -1741,10 +1779,15 @@
   }
 
   // ---------- poll ----------
+  let stateTimer, latestRequest = 0;
   async function tick() {
+    clearTimeout(stateTimer);
+    const request = ++latestRequest;
+    const requested = performance.now();
     try {
-      const state = await fetch("/api/state", { cache: "no-store" })
+      const state = await fetch("/api/state", { cache: "no-store", signal: AbortSignal.timeout(5000) })
         .then((r) => r.json());
+      if (request !== latestRequest) return;
 
       currentFires = state.fires || [];
       lastThermal = state.thermal;
@@ -1754,6 +1797,7 @@
       renderStatus(state);
       rgbStart(state.rgb_url);
       renderTelemetry(state);
+      flightMap.update(state, requested);
       // Branden en logboek hoeven niet bij elke tik: dat is veel DOM-werk en
       // laat een open kaart knipperen. Telemetrie, GPS en waarschuwingen
       // (waar de vertraging in zit) verversen 3x per seconde.
@@ -1764,10 +1808,13 @@
         renderLogs(state);
       }
     } catch (err) {
+      if (request !== latestRequest) return;
       const el = $("status");
       el.className = "status stale";
       el.textContent = "[!] geen verbinding";
+      flightMap.disconnected();
     }
+    stateTimer = setTimeout(tick, 300);
   }
 
   // Het warmtebeeld ververst op de ESP32 op 16 Hz; deze lus haalt
@@ -1786,7 +1833,6 @@
 
   layoutCameras();
   requestAnimationFrame(layoutCameras);
-  setInterval(tick, 300);
   tick();
   thermalTick();
 })();

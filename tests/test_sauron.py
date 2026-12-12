@@ -436,6 +436,12 @@ def test_server_api_eind_tot_eind():
     try:
         with urllib.request.urlopen(basis + "/") as r:
             assert "Sauron" in r.read().decode("utf-8"), "dashboard-HTML"
+        # XYZ op zoom 15, gecontroleerd tegen de PDOK-WMTS voor de
+        # binnenstad van Arnhem en het centrum van Elst.
+        for x, y in ((16920, 10825), (16915, 10835)):
+            with urllib.request.urlopen(f"{basis}/map/15/{x}/{y}.webp") as r:
+                assert r.headers["Content-Type"] == "image/webp"
+                assert r.read(12)[8:] == b"WEBP"
         thermisch = sim.make_frame(vlekken=[(20, 8, 250.0, 2.5)])
         drone = {"lat": 52.09, "lon": 4.31,
                  "alt_msl": 25.0, "heading_deg": 90.0}
@@ -568,6 +574,39 @@ def test_gps_velden_bewaart_ubx_fix():
     assert esp32.gps_velden({"fix": 3}, normaliseer=True)["fix"] == 2
     assert esp32.gps_velden({"age_ms": 250})["age_s"] == 0.25
     assert esp32.gps_velden(None) == {}
+
+
+def test_kaartpositie_bewaart_precisie_en_verloopt_zonder_warmtebeeld():
+    app = server.App()
+    gps = {"lat": 51.9097713, "lon": 5.8273376, "fix": 3,
+           "age_ms": 1200, "h_acc_m": 2.7}
+    try:
+        velden = esp32.gps_velden(gps, cache_age_s=0.5)
+        app.note_link(drone=velden)
+        d = app.snapshot()["drone"]
+        assert (d["lat"], d["lon"]) == (gps["lat"], gps["lon"])
+        assert d["gps_age_s"] == 1.7
+        assert 0 < d["position_ttl_s"] <= DEFAULT.max_position_age_s - 1.7
+        app.state.last_update -= 2
+        assert app.snapshot()["drone"]["position_ttl_s"] == 0
+        app.note_link(drone=esp32.gps_velden(dict(gps, location_valid=False)))
+        d = app.snapshot()["drone"]
+        assert d["lat"] is None and d["lon"] is None
+        app.note_link(drone={"lat": 51.99, "fix": 3})
+        assert app.snapshot()["drone"]["lon"] is None
+        assert app.snapshot()["drone"]["position_accuracy_m"] is None
+    finally:
+        app.close()
+
+
+def test_kaartpositie_combineert_geen_halve_gps_metingen():
+    frame = sim.make_frame()
+    gps = {"lat": 51.9097713, "lon": 5.8273376, "age_s": 4.0, "fix": 3}
+    d = esp32.parse_data({"frame": frame, "drone": {"lon": 5.91, "age_s": 0}}, gps)["drone"]
+    assert (d["lat"], d["lon"], d["age_s"]) == (gps["lat"], gps["lon"], 4.0)
+    nieuw = {"lat": 51.9851787, "lon": 5.8987654, "age_s": 0.125}
+    d = esp32.parse_data({"frame": frame, "drone": nieuw}, gps)["drone"]
+    assert (d["lat"], d["lon"], d["age_s"]) == (nieuw["lat"], nieuw["lon"], 0.125)
 
 
 def test_gps_onzekerheid_en_heading_blokkeren_locatie():
@@ -1611,6 +1650,57 @@ def test_testvlucht_zonder_locatie_en_normale_vlucht():
             else:
                 assert "test_flight" not in rows[0]["flight"]
                 assert "detections" not in ingest
+
+
+def test_rgb_proxy_streamt_direct_en_meldt_onbereikbare_bron():
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.error import HTTPError
+
+    payload = b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: 4\r\n\r\n\xff\xd8\xff\xd9\r\n"
+    release = threading.Event()
+
+    class Camera(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if self.path != "/stream":
+                self.send_error(503)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace;boundary=frame")
+            self.end_headers()
+            self.wfile.write(payload)
+            self.wfile.flush()
+            # Keep the source open: the proxy must forward this first frame
+            # without waiting for EOF or a full 16 KB read buffer.
+            release.wait(5)
+
+    camera = ThreadingHTTPServer(("127.0.0.1", 0), Camera)
+    app = server.App()
+    app.state.rgb_url = "http://127.0.0.1:%d/stream" % camera.server_address[1]
+    local = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(app))
+    for srv in (camera, local):
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = "http://127.0.0.1:%d/api/rgb" % local.server_address[1]
+    try:
+        with urllib.request.urlopen(url, timeout=2) as response:
+            assert response.headers["Content-Type"] == "multipart/x-mixed-replace;boundary=frame"
+            assert response.headers["Cache-Control"] == "no-store"
+            assert response.read(len(payload)) == payload
+        release.set()
+        app.state.rgb_url = app.state.rgb_url.replace("/stream", "/missing")
+        try:
+            urllib.request.urlopen(url, timeout=2)
+            assert False, "kapotte camerabron moet HTTP 502 geven"
+        except HTTPError as exc:
+            assert exc.code == 502
+    finally:
+        release.set()
+        for srv in (local, camera):
+            srv.shutdown()
+            srv.server_close()
+        app.close()
 
 
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

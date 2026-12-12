@@ -51,6 +51,7 @@ Namen en waarden komen uit de firmware zelf, dus ze kloppen per definitie:
 
 import http.client
 import json
+import math
 import socket
 import threading
 import urllib.parse
@@ -516,7 +517,7 @@ def gps_aanvullen(gps_data, status_gps):
     return uit
 
 
-def gps_velden(gps_data, normaliseer=False):
+def gps_velden(gps_data, normaliseer=False, cache_age_s=0.0):
     """GPS-JSON (/api/gps) -> drone-velden, tolerant voor strings en nulls.
 
     Ook bruikbaar zónder warmtebeeld: als de MLX90640 niets levert, wil het
@@ -537,11 +538,19 @@ def gps_velden(gps_data, normaliseer=False):
         if waarde is None:
             continue
         velden[sleutel] = waarde
-    if "age_s" not in velden and "age_ms" in velden:
+    if "age_s" in velden or "age_ms" in velden or cache_age_s:
         try:
-            velden["age_s"] = float(velden["age_ms"]) / 1000.0
+            age = (float(velden["age_s"]) if "age_s" in velden
+                   else float(velden.get("age_ms", 0)) / 1000.0)
+            if not math.isfinite(age) or age < 0:
+                raise ValueError
+            velden["age_s"] = age + cache_age_s
         except (TypeError, ValueError):
-            pass
+            velden.pop("age_s", None)
+            velden["location_valid"] = False
+    if velden.get("location_valid") is False:
+        velden.pop("lat", None)
+        velden.pop("lon", None)
     if "fix" in velden:
         if normaliseer:
             velden["fix"] = normaliseer_fix(velden["fix"])
@@ -623,9 +632,20 @@ def parse_data(data, gps_data=None, verwacht=None):
     # per-frame-blok, en vult /api/gps alleen aan wat ontbreekt.
     eigen = data.get("drone")
     if isinstance(eigen, dict):
-        for sleutel, waarde in eigen.items():
-            if waarde is not None:
-                drone[sleutel] = waarde
+        eigen = gps_velden(eigen)
+        if eigen.get("location_valid") is False:
+            drone.pop("lat", None)
+            drone.pop("lon", None)
+        elif "lat" in eigen and "lon" in eigen:
+            drone.pop("location_valid", None)
+            if (eigen["lat"], eigen["lon"]) != (drone.get("lat"), drone.get("lon")):
+                drone.pop("age_s", None)
+        else:
+            # De positie komt uit de cache en houdt dus ook haar leeftijd.
+            eigen.pop("lat", None)
+            eigen.pop("lon", None)
+            eigen.pop("age_s", None)
+        drone.update(eigen)
     if drone:
         body["drone"] = drone
 

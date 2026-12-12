@@ -30,6 +30,7 @@
 #include <Adafruit_MLX90640.h>
 #include <stdarg.h>
 #include <math.h>
+#include <mutex>
 #include <string.h>
 
 // ============================================================
@@ -99,8 +100,10 @@ static String sauronDoel;
 static TaskHandle_t sauronPostTaskHandle = nullptr;
 
 // GPS-gegevens
-static float sauronLat = NAN;
-static float sauronLon = NAN;
+// De HTTP-taak leest één complete meting terwijl de UART-taak verder draait.
+static std::mutex sauronGpsMutex;
+static double sauronLat = NAN;
+static double sauronLon = NAN;
 static float sauronAltMsl = NAN;
 static float sauronHeading = NAN;
 static float sauronSpeedMps = NAN;
@@ -122,7 +125,6 @@ static int sauronHotspotX = -1;
 static int sauronHotspotY = -1;
 
 static bool sauronGpsIsFresh(uint32_t maxAgeMs);
-static void sauronMarkGpsFresh();
 static void sauronPostTask(void *);
 
 // ============================================================
@@ -363,9 +365,8 @@ static bool sauronBouwBody() {
 
     if (!sauronAppend(
           n,
-          ",\"drone\":{\"lat\":%.6f,\"lon\":%.6f",
-          (double)sauronLat,
-          (double)sauronLon)) {
+          ",\"drone\":{\"lat\":%.7f,\"lon\":%.7f,\"age_s\":%.3f",
+          sauronLat, sauronLon, (millis() - sauronGpsAtMs) / 1000.0)) {
       return false;
     }
 
@@ -682,8 +683,8 @@ static void sauronPostTask(void *) {
 // ============================================================
 
 static void sauronSetGps(
-  float lat,
-  float lon,
+  double lat,
+  double lon,
   float altMsl,
   float heading,
   float speedMps,
@@ -695,8 +696,11 @@ static void sauronSetGps(
   float vAccM,
   float speedAccMps,
   float headingAccDeg,
-  const char *headingSource
+  const char *headingSource,
+  uint32_t measuredAtMs
 ) {
+  std::lock_guard<std::mutex> guard(sauronGpsMutex);
+  sauronGpsAtMs = measuredAtMs;
   sauronLat = lat;
   sauronLon = lon;
   sauronAltMsl = altMsl;
@@ -735,6 +739,7 @@ static bool sauronFrameIsFresh(uint32_t maxAgeMs) {
 
 static const char *sauronLaatsteGpsJson(bool dataSeen) {
   static char json[640];
+  std::lock_guard<std::mutex> guard(sauronGpsMutex);
   const bool fresh = dataSeen && sauronGpsIsFresh(2000UL);
   const bool locationValid = fresh &&
     isfinite(sauronLat) && isfinite(sauronLon);
@@ -748,8 +753,8 @@ static const char *sauronLaatsteGpsJson(bool dataSeen) {
     "\"heading_acc_deg\":%s,\"heading_source\":%s,\"age_ms\":%lu}",
     dataSeen ? "true" : "false",
     locationValid ? "true" : "false",
-    fresh && isfinite(sauronLat) ? String(sauronLat, 6).c_str() : "null",
-    fresh && isfinite(sauronLon) ? String(sauronLon, 6).c_str() : "null",
+    fresh && isfinite(sauronLat) ? String(sauronLat, 7).c_str() : "null",
+    fresh && isfinite(sauronLon) ? String(sauronLon, 7).c_str() : "null",
     fresh && isfinite(sauronAltMsl) ? String(sauronAltMsl, 1).c_str() : "null",
     fresh && isfinite(sauronHeading) ? String(sauronHeading, 1).c_str() : "null",
     fresh && isfinite(sauronSpeedMps) ? String(sauronSpeedMps, 2).c_str() : "null",
@@ -772,10 +777,6 @@ static const char *sauronLaatsteGpsJson(bool dataSeen) {
 
 static const char *sauronStatus() {
   return sauronError;
-}
-
-static void sauronMarkGpsFresh() {
-  sauronGpsAtMs = millis();
 }
 
 static bool sauronGpsIsFresh(uint32_t maxAgeMs) {
