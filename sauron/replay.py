@@ -82,8 +82,8 @@ def replay_live(path, cfg=DEFAULT):
             if item.get("duplicate") or clean == previous:
                 continue
             previous = clean
-            known = [(f["x"], f["y"]) for f in tracker.snapshot(now)
-                     if f.get("active")]
+            known = [(f.get("anchor_x", f["x"]), f.get("anchor_y", f["y"]))
+                     for f in tracker.snapshot(now) if f.get("active")]
             drone = item.get("drone", {})
             result = pipeline.detect_event(
                 frame, drone.get("lat"), drone.get("lon"),

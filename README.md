@@ -116,8 +116,10 @@ archiveert ze na 120 s; de header zegt dan "niet verbonden".
 
 Een brand geldt pas als **bevestigd** na twee metingen op dezelfde plek;
 daarvoor staat hij als *verdacht* (amber, gestreept) in de UI en telt hij
-niet als brandmelding. De hoofdregel is de **sprong boven de omgeving**: brand vanaf +60 °C,
-verdacht vanaf +30 °C. Een vaste temperatuur als brandgrens werkt niet: een
+niet als brandmelding. De hoofdregel is de **sprong boven de omgeving**: brand vanaf +40 °C,
+verdacht vanaf +27 °C. Vlucht 12 dec 13:39: het vuur las 51-87 °C dichtbij en 40-41 °C
+op 4 m; +40 °C vangt beide. Onder 5 m is afgesproken dat er geen mensen in beeld zijn.
+Een vaste temperatuur als brandgrens werkt niet: een
 echte brand las op 1 m 49-116 °C (velddata 11 nov), en op hoogte vult een
 vlam soms minder dan één pixel, waardoor de gemeten waarde verder zakt — de
 sprong blijft. Passieve oppervlakken (steen, dakpan, asfalt, 55-70 °C in de
@@ -130,11 +132,11 @@ mee.
 Daarnaast telt de **lokale sprong**: elke vlek wordt ook vergeleken met een
 ring cellen direct eromheen, niet alleen met de mediaan van het hele beeld.
 Een vlam die op hoogte maar één cel vult zakt in absolute temperatuur maar
-blijft heter dan de grond naast hem; +45 °C lokaal (en ≥ 50 °C absoluut, en
+blijft heter dan de grond naast hem; +16 °C lokaal (en ≥ 40 °C absoluut, en
 vanaf 3 cellen een hete kern van ≥ 6 °C boven het vlek­gemiddelde) is een
 brand. Zo werd een echt vuur dat 25 s op 45-66 °C stond (11 nov 14:50) niet
 langer gemist. Een groot zonverwarmd dak heeft een ring die net zo warm isals het dak zelf, een steen is vlak van temperatuur: die vallen af. Vanaf
-twee cellen met een hete kern geldt al +20 °C boven de ring (en +15 °C boven
+twee cellen met een hete kern geldt al +8 °C boven de ring (en +6 °C boven
 de omgeving van het hele beeld) als brand: in de labvlucht van 12 nov zakte
 één bron van 312 °C naar 43-66 °C bij grond van 22 °C en stond die 20 s lang
 ongemeld in beeld. Twee cellen met een koude ring halen nu ook de
@@ -243,12 +245,25 @@ gesimuleerd. De aantallen bewijzen zonder gelabelde beelden geen echte brand.
 
 Alle classificatieroutes gebruiken hoogte-afhankelijke grenzen, inclusief
 aanhoudende zwakke bronnen en nagloeien. Op 5 m en lager gelden de strenge
-waarden; tot 30 m worden ze lineair verlaagd en daarboven begrensd. Bijvoorbeeld:
-de aanhoudende route vereist dichtbij minstens 50 °C én +30 °C globaal/lokaal,
-op 30 m minstens 15 °C én +6 °C globaal/lokaal. De contrast-route vereist
-dichtbij minstens 45 °C, op 30 m minstens 15 °C, naast contrast en hete kern.
-Een bestaande track vereist voor nagloeien dichtbij +10 °C globaal/lokaal,
-op 30 m +1,5 °C en voldoende contrast tegenover de ringruis.
+waarden; vanaf 7 m de losse, daartussen lineair. De losse waarden volgen de
+meetreeks uit de veldvluchten van 12 dec (grond 7 °C, heetste cel van het
+vuur): 2-4 m 30-79 °C, 4-6 m 30-41 °C, 6-8 m 19-32 °C, 8-10 m 16-24 °C,
+10-12 m 12-20 °C en boven 12 m 11 °C, gelijk aan de ruis. Daarom:
+hoofdregel op hoogte +10 °C boven de omgeving, lokale route +6 °C lokaal én
+minstens 15 °C absoluut, contrast-route +4 °C naast contrast en hete kern,
+aanhoudende route minstens 15 °C én +5 °C globaal/lokaal, nagloeien +2 °C
+met contrast tegenover de ringruis.
+
+Twee extra regels komen uit dezelfde logs. De **buitenste rij en kolom van de
+sensor warmen zelf op**: 30% van de frames had zijn heetste cel op de rand, tot
+25,3 °C bij 7 °C grond, terwijl de echte brand op 9 m maar 23,9 °C was. Een
+vlek met zijn heetste cel op de rand telt daarom pas als brand boven +25 °C
+boven de omgeving; een vlam die de rand raakt is dichtbij en heet (50-87 °C).
+En de **keep-alive-probe staat vast op de plek van de eerste meting** van een
+track (`tracking.Track.anchor`), niet op de laatste detectie: die schuift per
+meting een paar cellen op en liet de probe door het hele beeld wandelen
+(13:39: 62 frames "brand" op cellen die niet de brand waren).
+
 Zonder bruikbare hoogte gelden de strenge grenzen. Ook onder 5 m blijft
 branddetectie actief; de melding zegt alleen dat dit buiten het gekalibreerde
 bereik valt. Deze grenzen onderscheiden niet met zekerheid een mens van vuur;

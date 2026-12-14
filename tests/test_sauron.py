@@ -68,7 +68,8 @@ def test_classificatie_brand_en_geen_brand():
     assert set(brand["reasons"]) == {"sprong_boven_omgeving",
                                      "absoluut_heet", "lokale_sprong",
                                      "lokale_contrast", "aanhoudend",
-                                     "nagloeien", "hete_kern", "geen_ruis"}
+                                     "nagloeien", "hete_kern", "geen_ruis",
+                                     "niet_op_sensorrand"}
     koud = classify.classify_hotspot({"max_temp": 30.0, "area": 10}, 22.0)
     assert not koud["is_fire"], "8 C stijging is te weinig voor brand"
     assert koud["level"] == "noise"
@@ -1138,7 +1139,7 @@ def test_lokale_sprong_detecteert_vlam_op_hoogte():
     # genoeg hing. De ring naast de vlam is grond van 8 C: +47 C lokaal is
     # een vlam, ook al haalt hij de globale +60 C niet.
     oordeel = classify.classify_hotspot(
-        {"max_temp": 55.0, "area": 5, "local_delta": 47.0,
+        {"max_temp": 53.0, "area": 5, "local_delta": 45.0,
          "core_contrast": 9.0}, 8.0)
     assert oordeel["is_fire"], oordeel
     assert oordeel["reasons"]["lokale_sprong"] is True
@@ -1199,7 +1200,10 @@ def test_aanhoudende_zwakke_bron_wordt_een_brand():
                              ruis=0.3, seed=i + 1) for i in range(12)]
     _, _, eerste = thermal.find_hotspots(frames[0], DEFAULT,
                                          mem.observe(frames[0]))
-    assert not eerste, "één frame is nog geen aanhoudende bron"
+    # Het frame mag nu wel een gewone hotspot geven (de drempel ligt lager),
+    # maar nog geen AANHOUDENDE bron: daar zijn meerdere frames voor nodig.
+    assert not [h for h in eerste if h.get("persistent")], \
+        "één frame is nog geen aanhoudende bron"
     oordeel = None
     for frame in frames[1:]:
         ambient, _, hotspots = thermal.find_hotspots(frame, DEFAULT,
@@ -1347,12 +1351,14 @@ def test_drempels_schalen_met_de_hoogte():
                  "threshold_above_ambient", "small_blob_delta_c",
                  "small_blob_local_delta_c"):
         assert getattr(hoog, veld) < getattr(laag, veld), veld
-    midden = DEFAULT.for_agl(17.5)
+    # Midden van de schaal (de losse waarden gelden vanaf 7 m).
+    midden = DEFAULT.for_agl(6.0)
     assert hoog.fire_delta_c < midden.fire_delta_c < laag.fire_delta_c
 
-    # +20 C op één cel: op 30 m is dat een vlam (de cel vult een fractie),
-    # op 5 m is het een warm voorwerp dichtbij en blijft het ruis.
-    zwak = {"max_temp": 42.0, "area": 1, "local_delta": 20.0,
+    # +13 C op één cel: op 30 m is dat een vlam (de cel vult een fractie),
+    # op 5 m is het een warm voorwerp dichtbij en blijft het ruis. Dichtbij
+    # eist de lokale route minstens 40 C absoluut (vuur op 4 m: 40-41 C).
+    zwak = {"max_temp": 35.0, "area": 1, "local_delta": 20.0,
             "local_sigma": 1.0, "core_contrast": 0.0}
     assert classify.classify_hotspot(zwak, 22.0, hoog)["is_fire"]
     assert not classify.classify_hotspot(zwak, 22.0, laag)["is_fire"]
@@ -1360,7 +1366,7 @@ def test_drempels_schalen_met_de_hoogte():
 
 def test_pipeline_gebruikt_de_hoogte_voor_de_drempel():
     # Dezelfde zwakke bron: op 30 m AGL een brand, op 5 m AGL ruis.
-    frame = sim.make_frame(ambient=22.0, vlekken=[(20, 8, 42.0, 1.2)], seed=5)
+    frame = sim.make_frame(ambient=22.0, vlekken=[(20, 8, 35.0, 1.2)], seed=5)
     laag = pipeline.detect_event(frame, 52.09, 4.31, 0.0, 10.0, 5.0)
     hoog = pipeline.detect_event(frame, 52.09, 4.31, 0.0, 35.0, 5.0)
     assert laag["n_fires"] == 0, laag["hotspots"]

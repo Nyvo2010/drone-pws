@@ -21,12 +21,12 @@ Waarom deze drempels (dit is de kern van "geen brand op een steen"):
 - Zonverwarmde stenen, asfalt en daken halen in de praktijk 55-70 C,
   ook als de lucht maar 25 C is. Een regel als "omgeving + 10 C" maakt
   daar dus een brand van. Daarom is de SPRONG boven de omgeving de
-  hoofdregel (>= 60 C): die is onafhankelijk van de luchttemperatuur, van
+  hoofdregel (>= 46 C): die is onafhankelijk van de luchttemperatuur, van
   de hoogte en van hoeveel van de pixel gevuld is. Een vaste absolute
   grens (zoals 90 C) werkt niet: een echte brand las op 1 m 49-116 C, en
   op hoogte vult een vlam soms maar één pixel van 100 C. Absolute hitte
   (>= 90 C) blijft als tweede weg staan voor een vlam die de pixel vult.
-  Wat tussen 30 en 60 C boven de omgeving zit is "verdacht", geen brand.
+  Wat tussen 27 en 46 C boven de omgeving zit is "verdacht", geen brand.
 - De sensor is gespecificeerd tot 300 C. Metingen boven 350 C zijn
   leesfouten (dode pixel, I2C-flard) en worden door de mediaan vervangen.
 - Een frame waarvan de mediaan buiten -15..70 C ligt, is geen beeld van
@@ -88,8 +88,9 @@ class Config:
     # -- Laag 1: heat point identificatie ------------------------------
     # Drempel = omgevingstemperatuur + deze marge. Bepaalt welke pixels
     # überhaupt als "warm punt" meetellen; de classificatie hieronder
-    # beslist of het ook een brand is.
-    threshold_above_ambient: float = 12.0
+    # beslist of het ook een brand is. Was 10; 60% lager na de vlucht van
+    # 12 dec, waar het vuur op hoogte maar +2..+6 C boven de grond kwam.
+    threshold_above_ambient: float = 4.0
     # Kleinste blob die we serieus nemen, in pixels. Eén pixel is ruis
     # (dode pixel, reflectie); 3 aaneengesloten pixels is een echt voorwerp.
     min_area_pixels: int = 3
@@ -109,7 +110,7 @@ class Config:
     # stond als 2 cellen van 48 C op grond van 22 C (+26) en kwam niet eens
     # in de hotspotlijst, omdat alleen 3+ cellen, 200 C of +60 C doorkwamen.
     # Eén pixel blijft ongewijzigd streng: daar is geen vorm te meten.
-    small_blob_local_delta_c: float = 20.0
+    small_blob_local_delta_c: float = 8.0
     # Kleine gaten tussen hete cellen (rook, één cel net onder de drempel)
     # horen bij dezelfde vlam. Zonder samenvoegen werd één vlam op hoogte
     # drie losse 1-pixel-tracks (15:35: 328/185/79 C op (4,7), (8,7),
@@ -126,18 +127,29 @@ class Config:
     # halve cel vult, want de grond naast de vlam blijft koud.
     local_ring_px: int = 4
     # Vlam dichtbij zijn eigen omgeving. Passieve oppervlakken halen in de
-    # zon 17-39 C boven de lucht (steen 30 okt, dakpan 11 nov); +45 C
+    # zon 17-39 C boven de lucht (steen 30 okt, dakpan 11 nov); +16 C
     # lokaal is met geen steen, dakpan of asfalt te maken.
-    fire_local_delta_c: float = 45.0
+    fire_local_delta_c: float = 16.0
     # ... maar de bron moet ook zelf warm zijn: een schaduwrand van 10 C
-    # boven een veld van 2 C is geen brand. Veldlucht 11 nov was 7-10 C,
-    # dus dit filtert alleen koude ruis, geen echte vlam.
-    fire_local_abs_c: float = 50.0
+    # boven een veld van 2 C is geen brand. Veldlucht 11 nov was 7-10 C.
+    # Was 47 C. Vlucht 12 dec 13:39: op 4 m las het vuur 40-41 C met +16 C
+    # of meer lokaal; 47 C liet die frames alleen als "verdacht" staan.
+    # 40 C vangt ze. In de logs van 12 dec staat geen mens die los van het
+    # vuur boven 30 C komt; onder 5 m is afgesproken dat er geen mensen in
+    # beeld zijn, dus deze grens mag daar omlaag.
+    fire_local_abs_c: float = 40.0
     # Een vlam heeft een hete kern: de heetste cel steekt duidelijk boven
     # het gemiddelde van de blob uit. Een zonverwarmde steen is vlak van
     # temperatuur (contrast ~0-3 C). Alleen geëist vanaf 3 cellen; bij 1-2
     # cellen is er geen structuur te meten en telt de lokale sprong alleen.
     fire_core_contrast_c: float = 6.0
+    # De buitenste rij/kolom van de MLX90640 warmt zelf op. In de veldlogs
+    # van 12 dec had 30% van de frames zijn heetste cel op de rand (tot
+    # 25,3 C bij 7 C grond), terwijl de echte brand op 9 m maar 23,9 C was.
+    # Een vlek met zijn heetste cel op de rand telt daarom pas als brand
+    # boven deze sprong: een vlam die de rand raakt is dichtbij en heet
+    # (veldframes: 50-87 C, dus +43..+80 C), randruis haalt +20 C niet.
+    edge_min_delta_c: float = 25.0
 
     # -- Laag 1, gevoelige baan: relatief t.o.v. het frame ----------------
     # Een vlam op grotere afstand zakt naar +6..+12 C boven de grond en
@@ -186,12 +198,12 @@ class Config:
     # zonder melding. Vanaf 2 cellen met een hete kern is +20 C boven de
     # grond eromheen genoeg: een vlam, geen passief oppervlak (dat is vlak,
     # core_contrast 0-3 C).
-    fire_contrast_delta_c: float = 20.0
+    fire_contrast_delta_c: float = 8.0
     # De vlek moet ook boven de omgeving van het HELE beeld uitkomen, anders
     # wordt de rand van een koude schaduw (ring kouder dan de mediaan) een
     # brand. Dit staat los van de brandgrens van +60 C.
-    fire_contrast_min_delta_c: float = 15.0
-    fire_contrast_min_abs_c: float = 45.0
+    fire_contrast_min_delta_c: float = 6.0
+    fire_contrast_min_abs_c: float = 40.0
 
     # -- Laag 2: classificatie (relatief, niet absoluut) ----------------
     # Hoofdregel: de sprong boven de omgeving. Een brand is niet "boven een
@@ -199,12 +211,16 @@ class Config:
     # het enige signaal dat blijft kloppen als de drone hoog vliegt (de
     # vlam vult dan minder dan een pixel en leest lager) en als de lucht
     # zelf warm is. Passieve oppervlakken (steen, asfalt, dakpan) halen in
-    # de zon 40-50 C boven de lucht; 60 C boven de mediaan is alleen met
+    # de zon 40-50 C boven de lucht; 52 C boven de mediaan is alleen met
     # een vuur te maken. Velddata 11 nov: een echte brand op 1 m gaf 44-105
     # C sprong, een steen 17 C en een warme dakpan 39 C.
-    fire_delta_c: float = 60.0
+    # Vlucht 12 dec 13:39: het vuur las 51-87 C dichtbij en op 4 m nog 40-41 C.
+    # Een sprong van 44 C kan ook een zonverwarmde steen zijn, dus deze grens
+    # blijft 46 C. De 40-41 C op 4 m komen binnen via de lokale routes, met
+    # de absolute grens op 40 C (was 47).
+    fire_delta_c: float = 46.0
     # "verdacht": interessant om te bekijken, geen brandmelding.
-    suspect_delta_c: float = 30.0
+    suspect_delta_c: float = 27.0
     # Tweede weg naar "brand": dichtbij en vol in beeld is de absolute
     # waarde zelf hoog. Nodig voor een vuur in een al heet veld (lucht 40 C,
     # vlam 100 C: sprong 60 C zit precies op de rand).
@@ -224,23 +240,49 @@ class Config:
     # (geen 3D-fix) blijven de strenge waarden staan: dan is er niets te
     # rekenen en mag een warm voorwerp dichtbij geen brand worden.
     agl_scale_low_m: float = 5.0
-    agl_scale_high_m: float = 30.0
-    # Op 30 m vult een vlam een fractie van een cel; dit zijn de waarden
-    # die daarbij horen. Ze zijn nooit losser dan de ruis van een frame.
-    fire_delta_high_c: float = 12.0
-    fire_local_delta_high_c: float = 12.0
-    fire_contrast_delta_high_c: float = 8.0
-    fire_local_abs_high_c: float = 30.0
-    small_blob_delta_high_c: float = 15.0
-    small_blob_local_delta_high_c: float = 8.0
-    threshold_above_ambient_high_c: float = 5.0
-    weak_local_delta_high_c: float = 6.0
-    weak_min_delta_high_c: float = 6.0
+    # Was 30 m. Vlucht 12 dec 13:20 ("Stub Test 3", 571 frames, AGL tot
+    # 17,4 m, grond 6,4-8,7 C): op 8-17 m was de heetste cel van het vuur
+    # maar +2 tot +6 C boven de grond (losse pieken +13 C), terwijl het
+    # vuur in het warmtebeeld de lichtste pixel was. Met de oude curve
+    # vroeg 11 m nog +42 C, dus die 239 frames op hoogte gaven nul
+    # meldingen. Het vuur wordt op hoogte niet NOG zwakker dan op 7 m,
+    # en de drone vliegt op 8-17 m: daarom liggen de losse waarden vanaf
+    # 7 m vast. Onder 5 m blijven de strenge waarden staan (steen, dakpan
+    # en lichaamswarmte dichtbij mogen geen brand worden). Steil van 5
+    # naar 7 m: het vuur wordt al op 8 m gemist, dus daarboven moet de
+    # losse waarde meteen gelden. Op 5 m en lager blijft alles streng.
+    agl_scale_high_m: float = 7.0
+    # Op 10 m vult een vlam minder dan een cel en zakt hij naar +2..+6 C
+    # boven de grond. Deze waarden zitten op de onderkant van wat de
+    # sensor aan ruis heeft (frame-sigma 0,3-1,3 C); lager maakt van ruis
+    # een brand. Ze zijn bewust veel losser dan de oude 30 m-waarden.
+    # Waarden uit de veldlogs van 12 dec (grond 7 C), heetste cel van het
+    # vuur per hoogte: 2-4 m 30-79 C, 4-6 m 30-41 C, 6-8 m 19-32 C,
+    # 8-10 m 16-24 C, 10-12 m 12-20 C. Boven 12 m zakt het vuur naar
+    # 11 C, gelijk aan de ruis (binnen cellen max 11 C), dus daar houdt
+    # het op. De drempels hieronder volgen die curve: een brand moet boven
+    # +10 C globaal en +6 C lokaal uitkomen en minstens 15 C absoluut zijn.
+    # De rand van de sensor (tot 25 C) valt af via edge_min_delta_c.
+    fire_delta_high_c: float = 10.0
+    fire_local_delta_high_c: float = 6.0
+    fire_contrast_delta_high_c: float = 4.0
+    fire_local_abs_high_c: float = 15.0
+    small_blob_delta_high_c: float = 7.0
+    small_blob_local_delta_high_c: float = 4.0
+    threshold_above_ambient_high_c: float = 3.5
+    weak_local_delta_high_c: float = 4.5
+    weak_min_delta_high_c: float = 5.0
     weak_min_abs_high_c: float = 15.0
-    fire_contrast_min_delta_high_c: float = 6.0
+    fire_contrast_min_delta_high_c: float = 4.0
     fire_contrast_min_abs_high_c: float = 15.0
-    continue_local_delta_high_c: float = 1.5
-    continue_min_delta_high_c: float = 1.5
+    # Nagloeien op hoogte blijft laag: het vuur houdt daar maar +2..+8 C
+    # lokaal over (labvlucht 13 nov) en is de enige route die een aflopend
+    # vuur vasthoudt. Dat 0,8 C eerst 62 frames 'brand' gaf op cellen die
+    # niet de brand waren, kwam niet van deze grens maar van de probe: die
+    # schoof mee met elke meting en wandelde zo door het beeld. De probe
+    # staat nu vast op de ankerplek van de track (tracking.Track.anchor).
+    continue_local_delta_high_c: float = 2.0
+    continue_min_delta_high_c: float = 2.0
 
     # -- Nagloeien: een gemeten brand blijft op dezelfde plek -------------
     # Labvlucht 13 nov 12:29 ("Binnen Lab 7"): het vuur stond van begin tot

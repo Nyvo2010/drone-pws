@@ -320,6 +320,11 @@ def _beschrijf_blob(blob, matrix, cfg=DEFAULT):
         "max_temp": max_temp,
         "x": hx,  # kolom van heetste pixel (0-31)
         "y": hy,  # rij van heetste pixel (0-23)
+        # Ligt de heetste cel op de buitenste rij/kolom van de sensor?
+        # Die randpixels warmen van zichzelf op (30% van de veldframes had
+        # zijn heetste cel op de rand, tot 25 C bij 7 C grond) en mogen
+        # daarom alleen bij een echt hete bron een brand zijn (classify).
+        "edge": hy in (0, len(matrix) - 1) or hx in (0, len(matrix[0]) - 1),
         "centroid_x": cx,
         "centroid_y": cy,
         "area": n,  # aantal pixels boven de drempel

@@ -133,6 +133,15 @@ def classify_hotspot(hotspot, ambient, cfg=DEFAULT):
                     >= cfg.continue_local_z)
     brand = bool(((vuur_relatief or heet_absoluut) and groot)
                  or vuur_lokaal or vuur_contrast or aanhoudend or nagloeit)
+    # De buitenste rij/kolom van de sensor warmt zelf op (veldframes 12 dec:
+    # 30% van de frames had zijn heetste cel op de rand, tot +18 C bij 7 C
+    # grond). Zo'n randvlek telt alleen als brand boven `edge_min_delta_c`:
+    # een vlam die de rand raakt is dichtbij en heet (50-87 C gemeten),
+    # randruis haalt +30 C nooit.
+    rand_heet = (not hotspot.get("edge")
+                 or delta_t >= cfg.edge_min_delta_c)
+    if not rand_heet:
+        brand = False
     verdacht = bool((delta_t >= cfg.suspect_delta_c
                      or local_delta >= cfg.suspect_delta_c) and groot)
 
@@ -161,6 +170,7 @@ def classify_hotspot(hotspot, ambient, cfg=DEFAULT):
             "nagloeien": bool(nagloeit),
             "hete_kern": bool(area >= 3 and core_contrast is not None
                               and core_contrast >= cfg.fire_core_contrast_c),
+            "niet_op_sensorrand": bool(rand_heet),
             "geen_ruis": bool(groot),
         },
     }

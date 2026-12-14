@@ -550,8 +550,10 @@ class App:
         # al uitgevallen track mag geen nieuwe melding opwekken (dat gaf in
         # de labvluchten losse tracks verspreid over het beeld).
         with self._lock:
+            # De ankerplek van de track (eerste meting), niet de laatste:
+            # die schuift op en liet de probe door het beeld wandelen.
             bekend = [
-                (t["x"], t["y"])
+                (t.get("anchor_x", t["x"]), t.get("anchor_y", t["y"]))
                 for t in self.tracker.snapshot(now)
                 if t.get("active") and t.get("x") is not None
                 and t.get("y") is not None

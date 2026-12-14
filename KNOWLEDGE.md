@@ -3,15 +3,33 @@
 ## Hoogtedrempels voor alle detectieroutes (12 december 2026)
 
 `Config.for_agl` interpoleert van strenge grenzen op <=5 m naar lagere
-grenzen op >=30 m. Voorheen bleven aanhoudendheid (+6 C globaal/lokaal)
-en nagloeien (+1,5 C lokaal) op elke hoogte even gevoelig, waardoor deze
-routes de strengere laagvlieggrenzen konden omzeilen. Nu schaalt ook dit mee:
-aanhoudendheid 50 -> 15 C absoluut en +30 -> +6 C globaal/lokaal;
-nagloeien +10 -> +1,5 C globaal/lokaal, met ringruistoets.
-De contrastroute vereist daarnaast 45 -> 15 C absoluut en de globale
-contrastgrens schaalt van +15 naar +6 C. Een echte bron rond 48 C blijft
-via de contrastroute detecteerbaar. Hoogte ontbreekt/ongeldig: strenge
-configuratie; lage hoogte schakelt branddetectie nooit uit.
+grenzen op >=7 m. De losse waarden volgen de meetreeks van 12 dec (grond
+7 C, heetste cel van het vuur): 2-4 m 30-79 C, 4-6 m 30-41 C, 6-8 m
+19-32 C, 8-10 m 16-24 C, 10-12 m 12-20 C, boven 12 m 11 C (= ruis).
+Daarom op hoogte: hoofdregel +10 C globaal, lokale route +6 C lokaal en
+>= 15 C absoluut, contrastroute +4 C (en >= 15 C absoluut), aanhoudendheid
+>= 15 C absoluut en +5 C globaal/lokaal, nagloeien +2 C globaal/lokaal met
+ringruistoets. Dichtbij blijven de strenge waarden staan (vuur 51-87 C,
+en op 4 m 40-41 C: grens 40 C). In de logs van 12 dec is geen mens te zien
+die los van het vuur boven 30 C komt; de veldafspraak is dat er onder 5 m
+geen mensen in beeld zijn. Hoogte ontbreekt/ongeldig: strenge configuratie;
+lage hoogte schakelt branddetectie nooit uit.
+
+Twee regels uit dezelfde veldlogs (12 dec):
+
+- **Sensorrand is geen bron.** De buitenste rij/kolom warmt zelf op: 30%
+  van 1697 gemeten frames had zijn heetste cel op de rand, tot 25,3 C bij
+  7 C grond, terwijl de echte brand op 9 m maar 23,9 C was. Een vlek met
+  zijn heetste cel op de rand telt pas als brand boven +25 C boven de
+  omgeving (`edge_min_delta_c`); een vlam die de rand raakt is dichtbij en
+  heet (50-87 C gemeten). Dit haalde de valse meldingen op 12,6 en 14 m
+  (18,4 en 8-9 C) weg.
+- **De keep-alive-probe staat vast op de ankerplek** (`Track.anchor`, de
+  eerste meting van de track), niet op de laatste detectie. Die schuift
+  per meting een paar cellen op en liet de probe zo door het beeld
+  wandelen: 62 frames "brand" op 8-10 m op cellen die niet de brand waren,
+  van (14,13) via (10,3) naar (16,17). Met het anker: 1 track per vlucht
+  in plaats van 5, en dezelfde brandvlek blijft gemeld.
 
 `python -m sauron.replay --live <vlucht.jsonl>` gebruikt alle opgeslagen,
 al georienteerde cells, gelogde tijd/AGL, HeatMemory en FireTracker. Het
@@ -1176,9 +1194,10 @@ zodat zo'n sprong meteen opvalt.
 - Zonder GPS-hoogte blijven de strenge drempels staan (`Config.for_agl`
   geeft de configuratie ongewijzigd terug); het nagloeien werkt wel, want
   dat hangt aan de track en niet aan de hoogte.
-- Hoogtedrempels: van 5 m (streng, +60 C globaal / +45 C lokaal) tot 30 m
-  (los, +12 C / +12 C), lineair. Op hoogte vult een vlam minder dan een cel;
-  dichtbij niet, en daar moet een warm voorwerp geen melding worden.
+- Hoogtedrempels: van 5 m (streng, +40 C globaal / +16 C lokaal) tot 7 m
+  (los, +10 C globaal / +6 C lokaal), lineair. Zie de meetreeks bovenaan:
+  op hoogte vult een vlam minder dan een cel; dichtbij niet, en daar moet
+  een warm voorwerp geen melding worden.
 ## GPS-snelheid (29 nov 2026)
 
 - Gebruik bij voorkeur `gSpeed` uit één vers UBX NAV-PVT-pakket. Dit is de

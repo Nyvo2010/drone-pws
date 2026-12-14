@@ -42,6 +42,12 @@ class Track:
     lost: bool
     confirmed: bool = False
     det: dict = field(default_factory=dict)
+    # Plek van de EERSTE meting. De keep-alive-probe (nagloeien) kijkt
+    # hiernaar, niet naar de laatste detectie: die schuift bij elke meting
+    # een paar cellen op en liet de probe zo door het hele beeld wandelen
+    # (vlucht 12 dec 13:39: 62 frames 'brand' op cellen die niet de brand
+    # waren, van (14,13) via (10,3) naar (16,17)).
+    anchor: tuple = (None, None)
 
     def to_dict(self, now, lost_after_s):
         """JSON-klare snapshot met alles wat de UI en het logbestand nodig hebben."""
@@ -49,6 +55,8 @@ class Track:
         active = (now - self.last_seen) <= lost_after_s
         data.update({
             "id": "B%d" % self.id,
+            "anchor_x": self.anchor[0],
+            "anchor_y": self.anchor[1],
             "status": "active" if active else "lost",
             "active": active,
             # confirmed = in genoeg opeenvolgende frames gezien; pas dan
@@ -165,6 +173,7 @@ class FireTracker:
                 # al bevestigde track) is de eerste meting genoeg.
                 confirmed=self.cfg.confirm_observations <= 1,
                 det=dict(det),
+                anchor=(det.get("x"), det.get("y")),
             )
             self._tracks[track.id] = track
             self._next_id += 1

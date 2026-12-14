@@ -2,6 +2,10 @@
 
 ## Lopend: bosbranddetectie laptopkant (onze scope)
 
+- [x] Lage hoogte (<= 5 m): absolute grens van de lokale routes 47 -> 40 C,
+      zodat het 4 m-vuur (40-41 C) een brandmelding wordt. De globale grens
+      blijft 46 C (een steen van 44 C sprong mag geen brand worden). In de
+      logs van 12 dec is geen mens los van het vuur boven 30 C te zien.
 - [x] Hoogtedrempels ook voor aanhoudende bronnen, contrast en nagloeien;
       onder 5 m blijft detectie actief. Volledige detectiereplay via
       `python -m sauron.replay --live <vlucht.jsonl>` en regressietests.
@@ -37,10 +41,19 @@
        GPS-hoogte minus lanceerhoogte (eerste latere 3D-fix als fallback)
 - [x] Coördinaten uit het blob-centroid i.p.v. de heetste cel +
       `Config.heading_offset_deg` voor de montage-offset van de camera
-- [ ] Veldkalibratie: drempels (`fire_local_delta_c`, `fire_core_contrast_c`,
-      `fire_contrast_delta_c`, `fire_contrast_min_delta_c`)
-      + FOV-check 110x75 (na de vlucht: `python3 dashboard.py --capture` +
-      `python3 -m sauron.replay <bestand>`)
+- [ ] Veldkalibratie: resterende drempels (`fire_local_delta_c`,
+      `fire_core_contrast_c`, `fire_contrast_delta_c`) op een nieuwe vlucht met
+      bekende warmtebronnen + FOV-check 110x75 (na de vlucht:
+      `python3 dashboard.py --capture` + `python3 -m sauron.replay <bestand>`)
+- [x] Hoogtedrempels op de meetreeks van 12 dec: vuur leest 30-79 C op 2-4 m,
+      30-41 C op 4-6 m, 19-32 C op 6-8 m, 16-24 C op 8-10 m, 12-20 C op
+      10-12 m en 11 C (= ruis) boven 12 m; losse waarden gelden vanaf 7 m
+- [x] Sensorrand (buitenste rij/kolom) telt alleen als brand boven +25 C
+      boven de omgeving (`edge_min_delta_c`): randruis tot 25,3 C bij 7 C grond
+      gaf valse meldingen op 12,6 en 14 m
+- [x] Keep-alive-probe vast op de ankerplek van de track (`Track.anchor`):
+      de probe wandelde mee met elke meting en gaf 62 frames "brand" op
+      cellen die niet de brand waren)
 - [ ] GPS-positie/kompas nalopen: gelogde dronepositie lag 127 m van het
       opgegeven vuur terwijl de hotspot ~2 m van de drone berekend werd;
       op 13 m AGL kan dat vuur niet in beeld zijn geweest. Brand op bekende
