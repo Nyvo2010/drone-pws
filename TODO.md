@@ -1,5 +1,8 @@
 # TODO
 
+- [x] Componentfoto's onderzocht en explosietekening herzien met ESP32 in het
+      frame, 18650 onderop, Waveshare MLX90640-D55 en GoPro HERO12.
+
 ## Lopend: bosbranddetectie laptopkant (onze scope)
 
 - [x] Lage hoogte (<= 5 m): absolute grens van de lokale routes 47 -> 40 C,

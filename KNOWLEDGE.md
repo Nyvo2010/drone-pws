@@ -1,5 +1,22 @@
 # Bosbrand detectie drone — kennisbank
 
+## Bevestigde hardware en montage (14 december 2026)
+
+- De gebruiker bevestigt dat de ESP32 binnen het centrale frame zit en de
+  enkele 18650-cel onderop het frame is gemonteerd.
+- De gebruiker identificeert de warmtecamera als Waveshare MLX90640-D55,
+  32x24 pixels, I2C, 55 graden horizontaal. Waveshare specificeert 55x35 graden:
+  https://www.waveshare.com/MLX90640-D55-Thermal-Camera.htm
+  De oudere aanname van 110x75 graden is hiermee niet bevestigd. Deze
+  illustratieopdracht wijzigt de softwareconfiguratie niet.
+- De aangeleverde dronefoto toont een HOOVO 3300mAh 120C 22.2V 6S1P-accu
+  met blauwe EC5-stekker. De gebruiker bevestigt een GoPro HERO12.
+- `Diagram zonder titel.drawio.html` bevat originele PNG-componentafbeeldingen
+  in de `image=data:image/png,...`-stijlen van de mxCell-elementen. Decodeer
+  eerst het HTML-attribuut `data-mxgraph`, dan JSON en de ingesloten XML.
+  Deze afbeeldingen geven bruikbare visuele referenties voor ESP32, Waveshare,
+  GPS, ontvanger, voeding, celhouder, FC, ESC en motoren.
+
 ## Hoogtedrempels voor alle detectieroutes (12 december 2026)
 
 `Config.for_agl` interpoleert van strenge grenzen op <=5 m naar lagere
