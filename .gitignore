@@ -14,3 +14,5 @@ logs/
 
 # ESP32 temporary info files (not synced, contains reference only)
 Info from esp PWS (temporary)/
+
+flight_graphs/
