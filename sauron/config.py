@@ -158,7 +158,10 @@ class Config:
     # een paar tienden van een graad. Daarom een tweede, relatieve baan:
     # een cel telt mee als hij `candidate_delta_c` boven de mediaan zit EN
     # `candidate_sigma` keer de ruis (MAD) van het frame.
-    candidate_delta_c: float = 4.0
+    # Bewust laag (was 4): deze vloer is alleen de ingang van de
+    # aanhoudendheidsbaan; de 6-sigma-eis hieronder en de
+    # classificatieroutes beslissen pas of het een brand is.
+    candidate_delta_c: float = 3.0
     candidate_sigma: float = 6.0
     # Een puntbron is klein. Een groot, gelijkmatig warm vlak (vloer, dak,
     # asfalt in de zon) is geen vlam, ook al is het aanhoudend warm. Deze
@@ -236,45 +239,85 @@ class Config:
     #
     # Daarom schalen de drempels mee met de AGL: op `agl_scale_low_m` en
     # lager gelden de strenge waarden hierboven, op `agl_scale_high_m` en
-    # hoger de losse waarden hieronder, daartussen lineair. Zonder AGL
-    # (geen 3D-fix) blijven de strenge waarden staan: dan is er niets te
-    # rekenen en mag een warm voorwerp dichtbij geen brand worden.
+    # hoger de losse waarden hieronder. Zonder AGL (geen 3D-fix) blijven
+    # de strenge waarden staan: dan is er niets te rekenen en mag een
+    # warm voorwerp dichtbij geen brand worden.
+    #
+    # De vorm ertussen is NIET lineair en heeft geen plateau's (de oude
+    # curve was strikt tot 5 m, lineair 5-7 m, loosened vanaf 7 m; dat is
+    # een codegemak, geen fysica). Voor een vlam kleiner dan een cel:
+    # - straling van een (bijna-)puntbron verdunt met 1/r^2
+    #   (inverse-kwadratenwet: zelfde vermogen over een boloppervlak
+    #   dat met r^2 groeit);
+    # - een pixel beslaat op de grond een oppervlak dat met h^2 groeit
+    #   (constante FOV), dus hoeveel van de cel de vlam vult is
+    #   evenredig met 1/h^2;
+    # - de sensor middelt radiance over de cel; met Stefan-Boltzmann
+    #   (L evenredig met T^4) is voor een zwakke bron de schijnbare
+    #   sprong Delta-T ook evenredig met 1/h^2.
+    # Dus: drempel(h) = strikt + (los - strikt) * p(h), met p de
+    # genormaliseerde 1/h^2-vorm tussen 5 en 30 m:
+    #   p(h) = (1/5^2 - 1/h^2) / (1/5^2 - 1/30^2), geklemd op [0, 1].
+    # De strenge eindpunten blijven de bestaande waarden op 5 m (de
+    # onderkant van het vliegbereik; dichtbij vult een vlam de cel
+    # bijna en mogen steen/dakpan/lichaamswarmte geen brand worden).
+    # De losse eindpunten op 30 m zijn bewust bescheiden verlaagd
+    # (zie hieronder): liever laag dan een brand missen. Daarboven zou
+    # 1/h^2 verder zakken maar de ruisvloer van de sensor ligt bij de
+    # losse waarden. Elke Delta-T-drempel schaalt met dezelfde p(h);
+    # absolute bewakers en dimensieloze statistieken niet (zie onder).
     agl_scale_low_m: float = 5.0
-    # Was 30 m. Vlucht 12 dec 13:20 ("Stub Test 3", 571 frames, AGL tot
-    # 17,4 m, grond 6,4-8,7 C): op 8-17 m was de heetste cel van het vuur
-    # maar +2 tot +6 C boven de grond (losse pieken +13 C), terwijl het
-    # vuur in het warmtebeeld de lichtste pixel was. Met de oude curve
-    # vroeg 11 m nog +42 C, dus die 239 frames op hoogte gaven nul
-    # meldingen. Het vuur wordt op hoogte niet NOG zwakker dan op 7 m,
-    # en de drone vliegt op 8-17 m: daarom liggen de losse waarden vanaf
-    # 7 m vast. Onder 5 m blijven de strenge waarden staan (steen, dakpan
-    # en lichaamswarmte dichtbij mogen geen brand worden). Steil van 5
-    # naar 7 m: het vuur wordt al op 8 m gemist, dus daarboven moet de
-    # losse waarde meteen gelden. Op 5 m en lager blijft alles streng.
-    agl_scale_high_m: float = 7.0
+    agl_scale_high_m: float = 30.0
     # Op 10 m vult een vlam minder dan een cel en zakt hij naar +2..+6 C
     # boven de grond. Deze waarden zitten op de onderkant van wat de
     # sensor aan ruis heeft (frame-sigma 0,3-1,3 C); lager maakt van ruis
-    # een brand. Ze zijn bewust veel losser dan de oude 30 m-waarden.
+    # een brand. Het zijn de eindpunten op 30 m van de 1/h^2-curve
+    # hierboven. Bewust aan de lage kant gehouden (liever een valse
+    # melding dan een gemiste brand): de strenge waarden dichtbij
+    # blijven staan, dus een warme steen/mens op 5 m wordt geen brand,
+    # maar op hoogte telt elke route al bij een kleine sprong.
+    # Ankerpunten uit de literatuur/praktijk: operationele
+    # bosbrand-algoritmes (MODIS/VIIRS-contextual) gebruiken ~10 K
+    # boven de achtergrond als potentiele-branddrempel; onze lokale en
+    # aanhoudende routes zitten daaronder omdat ze extra eisen stellen
+    # (ringcontrast, hete kern, aanhoudendheid) die een vlak warm
+    # oppervlak niet heeft.
     # Waarden uit de veldlogs van 12 dec (grond 7 C), heetste cel van het
     # vuur per hoogte: 2-4 m 30-79 C, 4-6 m 30-41 C, 6-8 m 19-32 C,
     # 8-10 m 16-24 C, 10-12 m 12-20 C. Boven 12 m zakt het vuur naar
     # 11 C, gelijk aan de ruis (binnen cellen max 11 C), dus daar houdt
-    # het op. De drempels hieronder volgen die curve: een brand moet boven
-    # +10 C globaal en +6 C lokaal uitkomen en minstens 15 C absoluut zijn.
-    # De rand van de sensor (tot 25 C) valt af via edge_min_delta_c.
-    fire_delta_high_c: float = 10.0
-    fire_local_delta_high_c: float = 6.0
-    fire_contrast_delta_high_c: float = 4.0
-    fire_local_abs_high_c: float = 15.0
-    small_blob_delta_high_c: float = 7.0
-    small_blob_local_delta_high_c: float = 4.0
-    threshold_above_ambient_high_c: float = 3.5
-    weak_local_delta_high_c: float = 4.5
-    weak_min_delta_high_c: float = 5.0
-    weak_min_abs_high_c: float = 15.0
-    fire_contrast_min_delta_high_c: float = 4.0
-    fire_contrast_min_abs_high_c: float = 15.0
+    # het op. De eindpunten hieronder volgen die meetreeks: een brand
+    # moet uiteindelijk (op 30 m) boven +8 C globaal en +5 C lokaal
+    # uitkomen en minstens 12 C absoluut zijn.
+    # De rand van de sensor (tot ~+18 C sprong) valt af via de
+    # geschaalde edge_min_delta_c (25 -> 18 C).
+    # NIET meegeschaald, bewust: absolute bewakers fire_min_abs_c (90 C)
+    # en small_blob_max_c (200 C) — een pixelvullend heet dak verdunt
+    # niet met de hoogte, en een losse 565 C-cel is een leesfout; en de
+    # dimensieloze statistieken (candidate_sigma, continue_local_z,
+    # persistentiescores) — die zijn al relatief aan de ruis van dit
+    # frame en dus hoogte-onafhankelijk.
+    fire_delta_high_c: float = 8.0
+    fire_local_delta_high_c: float = 5.0
+    fire_contrast_delta_high_c: float = 3.0
+    fire_local_abs_high_c: float = 12.0
+    small_blob_delta_high_c: float = 6.0
+    small_blob_local_delta_high_c: float = 3.0
+    threshold_above_ambient_high_c: float = 2.5
+    weak_local_delta_high_c: float = 4.0
+    weak_min_delta_high_c: float = 4.0
+    weak_min_abs_high_c: float = 12.0
+    fire_contrast_min_delta_high_c: float = 3.0
+    fire_contrast_min_abs_high_c: float = 12.0
+    # Alle overige Delta-T-grenzen schalen nu mee met dezelfde p(h):
+    # het zijn ook contrasten (verdacht-drempel, hete-kern-contrast,
+    # sprong-eis van de absolute route, rand-eis). De rand-eis zakt
+    # maar tot 18 C: dat is de grootste zelfopwarming van de sensorrand
+    # uit de veldlogs (+18 C), lager wordt randruis een brand.
+    suspect_delta_high_c: float = 8.0
+    fire_core_contrast_high_c: float = 3.0
+    fire_min_abs_delta_high_c: float = 15.0
+    edge_min_delta_high_c: float = 18.0
     # Nagloeien op hoogte blijft laag: het vuur houdt daar maar +2..+8 C
     # lokaal over (labvlucht 13 nov) en is de enige route die een aflopend
     # vuur vasthoudt. Dat 0,8 C eerst 62 frames 'brand' gaf op cellen die
@@ -368,8 +411,10 @@ class Config:
 
         None (geen 3D-fix) of AGL <= `agl_scale_low_m` geeft de strenge
         configuratie ongewijzigd terug; daarboven worden alleen de
-        temperatuurdrempels losser, tot `agl_scale_high_m`. De geometrie en
-        alle andere instellingen blijven gelijk.
+        temperatuurdrempels losser volgens de genormaliseerde
+        1/h^2-vorm tussen `agl_scale_low_m` en `agl_scale_high_m`
+        (zie het commentaar bij die velden), tot `agl_scale_high_m`.
+        De geometrie en alle andere instellingen blijven gelijk.
         """
         if agl is None:
             return self
@@ -380,7 +425,13 @@ class Config:
         if not math.isfinite(hoogte) or hoogte <= self.agl_scale_low_m:
             return self
         laag, ver = self.agl_scale_low_m, self.agl_scale_high_m
-        deel = 1.0 if hoogte >= ver else (hoogte - laag) / (ver - laag)
+        if hoogte >= ver:
+            deel = 1.0
+        else:
+            # 1/h^2-kwadratic voor een sub-pixel bron, genormaliseerd
+            # zodat deel == 0 op `laag` en deel == 1 op `ver`.
+            deel = ((1 / laag ** 2 - 1 / hoogte ** 2)
+                    / (1 / laag ** 2 - 1 / ver ** 2))
 
         def tussen(streng, los):
             return round(streng + (los - streng) * deel, 2)
@@ -419,6 +470,14 @@ class Config:
                                           self.continue_local_delta_high_c),
             continue_min_delta_c=tussen(self.continue_min_delta_c,
                                         self.continue_min_delta_high_c),
+            suspect_delta_c=tussen(self.suspect_delta_c,
+                                   self.suspect_delta_high_c),
+            fire_core_contrast_c=tussen(self.fire_core_contrast_c,
+                                        self.fire_core_contrast_high_c),
+            fire_min_abs_delta_c=tussen(self.fire_min_abs_delta_c,
+                                        self.fire_min_abs_delta_high_c),
+            edge_min_delta_c=tussen(self.edge_min_delta_c,
+                                    self.edge_min_delta_high_c),
         )
 
 

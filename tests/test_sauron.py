@@ -1351,7 +1351,7 @@ def test_drempels_schalen_met_de_hoogte():
                  "threshold_above_ambient", "small_blob_delta_c",
                  "small_blob_local_delta_c"):
         assert getattr(hoog, veld) < getattr(laag, veld), veld
-    # Midden van de schaal (de losse waarden gelden vanaf 7 m).
+    # Midden van de schaal (genormaliseerde 1/h^2-curve tussen 5 en 30 m).
     midden = DEFAULT.for_agl(6.0)
     assert hoog.fire_delta_c < midden.fire_delta_c < laag.fire_delta_c
 

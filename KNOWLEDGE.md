@@ -19,13 +19,45 @@
 
 ## Hoogtedrempels voor alle detectieroutes (12 december 2026)
 
-`Config.for_agl` interpoleert van strenge grenzen op <=5 m naar lagere
-grenzen op >=7 m. De losse waarden volgen de meetreeks van 12 dec (grond
+`Config.for_agl` schaalt van strenge grenzen op <=5 m naar lagere
+grenzen op 30 m volgens een genormaliseerde 1/h^2-vorm
+(p = (1/25 - 1/h^2) / (1/25 - 1/900), geklemd op [0,1]). Fysica: straling
+van een puntbron verdunt met 1/r^2 (inverse-kwadratenwet), een pixel
+beslaat op de grond ~h^2, dus de vulling van een sub-pixel vlam is
+evenredig met 1/h^2, en radiance mengt volgens Stefan-Boltzmann
+(L evenredig met T^4), dus de schijnbare Delta-T van zo'n vlam valt ook
+als 1/h^2 — niet lineair. De oude curve (strikt <=5 m, lineair 5-7 m,
+loosened vanaf 7 m) is door deze curve vervangen. De strenge eindpunten
+op 5 m zijn ongewijzigd; de losse eindpunten op 30 m zijn bescheiden
+verlaagd (liever laag dan een brand missen, zolang de strenge
+dichtbij-waarden een warme steen/mens op 5 m buiten houden).
+Elke Delta-T-drempel schaalt met dezelfde p(h): ook `suspect_delta_c`,
+`fire_core_contrast_c`, `fire_min_abs_delta_c` en `edge_min_delta_c`,
+want contrasten verdunnen allemaal als radiance-verschillen. Bewust
+NIET meegeschaald: absolute bewakers `fire_min_abs_c` (90 C) en
+`small_blob_max_c` (200 C) — een pixelvullend heet dak/glitch verdunt
+niet met de hoogte — en dimensieloze statistieken (`candidate_sigma`
+6, ring-z, persistentiescores), die al relatief aan de frame-ruis zijn.
+`candidate_delta_c` is globaal verlaagd 4 -> 3 C (de live HeatMemory in
+`server.py` krijgt de ongeschaalde basisconfig; de 6-sigma-eis blijft
+de eigenlijke bewaker).
+Replay-effect op de vluchten van 12 dec (`sauron.replay --live`) met de
+verlaagde eindpunten: bevestigde tracks 1 (13:39) resp. 2 (13:20);
+fire-frames 70 -> 41 en 62 -> 11 t.o.v. de oude 5-7 m-curve, vooral de
+zwakke aanhoudende route op 8-17 m verliest frames omdat de losse
+waarden nu pas op 30 m volledig gelden. Veldherijking blijft nodig
+voordat deze curve als gekalibreerd geldt; tot 12 m is de curve deels
+op meetdata gegrond, daarboven extrapolatie. Anker uit de praktijk:
+operationele MODIS/VIIRS-contextual-algoritmes gebruiken ~10 K boven
+de achtergrond als potentiele-branddrempel; onze lokale/aanhoudende
+routes zitten daaronder omdat ze extra eisen stellen (ringcontrast,
+hete kern, aanhoudendheid) die een vlak warm oppervlak niet heeft.
+De losse waarden volgen de meetreeks van 12 dec (grond
 7 C, heetste cel van het vuur): 2-4 m 30-79 C, 4-6 m 30-41 C, 6-8 m
 19-32 C, 8-10 m 16-24 C, 10-12 m 12-20 C, boven 12 m 11 C (= ruis).
-Daarom op hoogte: hoofdregel +10 C globaal, lokale route +6 C lokaal en
->= 15 C absoluut, contrastroute +4 C (en >= 15 C absoluut), aanhoudendheid
->= 15 C absoluut en +5 C globaal/lokaal, nagloeien +2 C globaal/lokaal met
+Daarom als eindpunten op 30 m: hoofdregel +8 C globaal, lokale route +5 C lokaal en
+>= 12 C absoluut, contrastroute +3 C (en >= 12 C absoluut), aanhoudendheid
+>= 12 C absoluut en +4 C globaal/lokaal, nagloeien +2 C globaal/lokaal met
 ringruistoets. Dichtbij blijven de strenge waarden staan (vuur 51-87 C,
 en op 4 m 40-41 C: grens 40 C). In de logs van 12 dec is geen mens te zien
 die los van het vuur boven 30 C komt; de veldafspraak is dat er onder 5 m
@@ -37,8 +69,8 @@ Twee regels uit dezelfde veldlogs (12 dec):
 - **Sensorrand is geen bron.** De buitenste rij/kolom warmt zelf op: 30%
   van 1697 gemeten frames had zijn heetste cel op de rand, tot 25,3 C bij
   7 C grond, terwijl de echte brand op 9 m maar 23,9 C was. Een vlek met
-  zijn heetste cel op de rand telt pas als brand boven +25 C boven de
-  omgeving (`edge_min_delta_c`); een vlam die de rand raakt is dichtbij en
+  zijn heetste cel op de rand telt pas als brand boven de hoogte-geschaalde
+  rand-eis (`edge_min_delta_c`: +25 C laag, +18 C op 30 m); een vlam die de rand raakt is dichtbij en
   heet (50-87 C gemeten). Dit haalde de valse meldingen op 12,6 en 14 m
   (18,4 en 8-9 C) weg.
 - **De keep-alive-probe staat vast op de ankerplek** (`Track.anchor`, de

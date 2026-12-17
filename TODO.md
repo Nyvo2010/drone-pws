@@ -50,7 +50,16 @@
       `python3 dashboard.py --capture` + `python3 -m sauron.replay <bestand>`)
 - [x] Hoogtedrempels op de meetreeks van 12 dec: vuur leest 30-79 C op 2-4 m,
       30-41 C op 4-6 m, 19-32 C op 6-8 m, 16-24 C op 8-10 m, 12-20 C op
-      10-12 m en 11 C (= ruis) boven 12 m; losse waarden gelden vanaf 7 m
+      10-12 m en 11 C (= ruis) boven 12 m; schaalcurve is nu genormaliseerde
+      1/h^2 tussen 5 m (strikt, ongewijzigd) en 30 m (loosened, bewust
+      verlaagd); alle Delta-T-drempels schalen mee, absolute bewakers
+      (90/200 C) en statistieken (6-sigma/z) niet
+- [ ] Veldherijking van de 1/h^2-drempelcurve: replay op 12-dec-vluchten
+      houdt de bevestigde tracks (1 resp. 2), maar verliest zwakke frames
+      op 8-17 m t.o.v. de oude curve (13:39: 70->41 fire-frames; 13:20:
+      62->11), omdat de losse waarden nu pas op 30 m volledig gelden.
+      Nieuwe vlucht met bekende bron op meerdere hoogtes om de curve
+      echt te kalibreren.
 - [x] Sensorrand (buitenste rij/kolom) telt alleen als brand boven +25 C
       boven de omgeving (`edge_min_delta_c`): randruis tot 25,3 C bij 7 C grond
       gaf valse meldingen op 12,6 en 14 m

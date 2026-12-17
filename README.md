@@ -245,20 +245,38 @@ gesimuleerd. De aantallen bewijzen zonder gelabelde beelden geen echte brand.
 
 Alle classificatieroutes gebruiken hoogte-afhankelijke grenzen, inclusief
 aanhoudende zwakke bronnen en nagloeien. Op 5 m en lager gelden de strenge
-waarden; vanaf 7 m de losse, daartussen lineair. De losse waarden volgen de
-meetreeks uit de veldvluchten van 12 dec (grond 7 °C, heetste cel van het
-vuur): 2-4 m 30-79 °C, 4-6 m 30-41 °C, 6-8 m 19-32 °C, 8-10 m 16-24 °C,
-10-12 m 12-20 °C en boven 12 m 11 °C, gelijk aan de ruis. Daarom:
-hoofdregel op hoogte +10 °C boven de omgeving, lokale route +6 °C lokaal én
-minstens 15 °C absoluut, contrast-route +4 °C naast contrast en hete kern,
-aanhoudende route minstens 15 °C én +5 °C globaal/lokaal, nagloeien +2 °C
-met contrast tegenover de ringruis.
+waarden; op 30 m (bovenkant vliegbereik) de losse waarden; daartussen volgt
+`Config.for_agl` een genormaliseerde **1/h²-curve** (inverse-kwadratenwet:
+straling verdunt met 1/r², een pixel beslaat op de grond h² m² zodat een
+vlam kleiner dan een cel met 1/h² verdund raakt, en radiance mengt volgens
+Stefan-Boltzmann L ∝ T⁴ — dus de schijnbare ΔT van zo'n vlam valt ook als
+1/h², niet lineair). De strenge eindpunten op 5 m zijn ongewijzigd; de
+losse eindpunten op 30 m zijn bewust bescheiden verlaagd (liever laag dan
+een brand missen). Elke ΔT-drempel — ook verdacht, hete-kern-contrast,
+de sprong-eis van de absolute route en de rand-eis — volgt dezelfde
+1/h²-vorm; alleen de absolute bewakers (90 °C / 200 °C) en de
+dimensieloze statistieken (6σ, ring-z) blijven vast, want die zijn al
+relatief aan de ruis van dit frame. De oude curve (strikt ≤5 m, lineair
+5–7 m, loosened vanaf 7 m) is vervangen.
+De losse waarden volgen de meetreeks uit de veldvluchten van 12 dec
+(grond 7 °C, heetste cel van het vuur): 2-4 m 30-79 °C, 4-6 m 30-41 °C,
+6-8 m 19-32 °C, 8-10 m 16-24 °C, 10-12 m 12-20 °C en boven 12 m 11 °C,
+gelijk aan de ruis. Daarom als eindpunten op 30 m, bewust laag:
+hoofdregel +8 °C boven de omgeving, lokale route +5 °C lokaal én
+minstens 12 °C absoluut, contrast-route +3 °C naast contrast en hete kern,
+aanhoudende route minstens 12 °C én +4 °C globaal/lokaal, nagloeien +2 °C
+met contrast tegenover de ringruis. Replay van de vluchten van 12 dec met
+deze curve: bevestigde tracks blijven (1 resp. 2), maar het
+aantal zwakke-detectieframes op afstand daalt t.o.v. de oude curve
+(70→41 en 62→11 fire-frames) — veldherijking nodig
+(`python3 make_threshold_graph.py` maakt de grafiek).
 
 Twee extra regels komen uit dezelfde logs. De **buitenste rij en kolom van de
 sensor warmen zelf op**: 30% van de frames had zijn heetste cel op de rand, tot
 25,3 °C bij 7 °C grond, terwijl de echte brand op 9 m maar 23,9 °C was. Een
-vlek met zijn heetste cel op de rand telt daarom pas als brand boven +25 °C
-boven de omgeving; een vlam die de rand raakt is dichtbij en heet (50-87 °C).
+vlek met zijn heetste cel op de rand telt daarom pas als brand boven een
+hoogte-geschaalde rand-eis (+25 °C laag, +18 °C op 30 m) boven de omgeving;
+een vlam die de rand raakt is dichtbij en heet (50-87 °C).
 En de **keep-alive-probe staat vast op de plek van de eerste meting** van een
 track (`tracking.Track.anchor`), niet op de laatste detectie: die schuift per
 meting een paar cellen op en liet de probe door het hele beeld wandelen
